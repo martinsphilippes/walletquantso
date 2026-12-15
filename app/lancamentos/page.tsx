@@ -2,7 +2,7 @@
 import { PanelHead } from "@/components/PanelHead";
 
 import { brl } from "@/lib/br/money";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadErrorMessage } from "@/lib/errors";
 import { LoginGate } from "@/components/LoginGate";
 import { useAuth } from "@/services/auth-context";
@@ -19,9 +19,11 @@ import {
   updateTransaction,
   removeTransaction,
   bulkPatchTransactions,
+  bulkSetTransactionDate,
   type TransactionInput,
 } from "@/services/transactions";
 import { TransactionForm } from "@/components/TransactionForm";
+import { StatementImageImport } from "@/components/StatementImageImport";
 import { useColumnFilters, FilterRow, type ColFilterDef } from "@/components/ColumnFilter";
 import { MultiSelect } from "@/components/MultiSelect";
 import { computeFee, feeAccountFor, linkedChargesFor } from "@/lib/fees/fee";
@@ -97,6 +99,7 @@ function Lancamentos() {
     | null
   >(null);
   const [saving, setSaving] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -264,13 +267,20 @@ function Lancamentos() {
     }
   }
 
-  // ── Edição em massa (categoria + centro juntos) — inline na barra ────────
+  // ── Edição em massa (data, categoria e centro) — inline na barra ─────────
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkDate, setBulkDate] = useState(""); // "" = não alterar
   const [bulkCat, setBulkCat] = useState("");
   const [bulkSub, setBulkSub] = useState("");
   const [bulkCenter, setBulkCenter] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkMsg, setBulkMsg] = useState("");
+  // Nova seleção começando: a mensagem do "Aplicar" anterior sai de cena.
+  const prevSelCount = useRef(0);
+  useEffect(() => {
+    if (prevSelCount.current === 0 && sel.count > 0) setBulkMsg("");
+    prevSelCount.current = sel.count;
+  }, [sel.count]);
 
   // Só oferece categorias dos tipos presentes na seleção (receita/despesa).
   const bulkKinds = useMemo(() => {
@@ -283,10 +293,17 @@ function Lancamentos() {
     (c) => bulkKinds.size === 0 || bulkKinds.has(c.kind),
   );
 
+  function resetBulk() {
+    setBulkDate("");
+    setBulkCat("");
+    setBulkSub("");
+    setBulkCenter("");
+  }
+
   async function applyBulkEdit() {
     if (!user || sel.count === 0) return;
-    if (!bulkCat && !bulkCenter) {
-      setBulkMsg("Escolha a categoria e/ou o centro de custo a aplicar.");
+    if (!bulkDate && !bulkCat && !bulkCenter) {
+      setBulkMsg("Escolha a data, a categoria e/ou o centro de custo a aplicar.");
       return;
     }
     const ids = sel.selectedIds;
@@ -307,7 +324,7 @@ function Lancamentos() {
     }
     const centerValue = bulkCenter === "__clear__" ? null : bulkCenter || undefined;
 
-    if (!bulkCenter && bulkCat && catIds.length === 0) {
+    if (!bulkDate && !bulkCenter && bulkCat && catIds.length === 0) {
       setBulkMsg("Nenhum dos selecionados é compatível com essa categoria (tipo diferente).");
       return;
     }
@@ -316,22 +333,30 @@ function Lancamentos() {
     setBulkMsg("");
     setError("");
     try {
+      // A data vale para todos os escolhidos, de qualquer tipo.
+      const dated = bulkDate ? await bulkSetTransactionDate(user.uid, ids, bulkDate, txs ?? []) : null;
       if (bulkCenter) {
         await bulkPatchTransactions(user.uid, ids, { costCenterId: centerValue ?? null });
       }
       if (bulkCat && catIds.length > 0) {
         await bulkPatchTransactions(user.uid, catIds, { categoryId: catValue ?? null });
       }
-      const updated = bulkCenter ? ids.length : catIds.length;
+      const updated = bulkDate || bulkCenter ? ids.length : catIds.length;
+      // Nova data fora do período filtrado: avisa por que eles sumiram da lista.
+      const outOfPeriod =
+        !!bulkDate &&
+        ((!!filters.from && bulkDate < filters.from) || (!!filters.to && bulkDate > filters.to));
       setBulkMsg(
         `✅ ${updated} lançamento(s) atualizado(s).` +
-          (skipped > 0 ? ` Categoria não aplicada em ${skipped} por tipo incompatível.` : ""),
+          (skipped > 0 ? ` Categoria não aplicada em ${skipped} por tipo incompatível.` : "") +
+          (dated && dated.bills > 0 ? ` A data de pagamento mudou junto em ${dated.bills} título(s).` : "") +
+          (outOfPeriod
+            ? ` ${bulkDate.split("-").reverse().join("/")} está fora do período filtrado: eles saíram da lista.`
+            : ""),
       );
       sel.clear();
       setBulkOpen(false);
-      setBulkCat("");
-      setBulkSub("");
-      setBulkCenter("");
+      resetBulk();
       await load();
     } catch (err) {
       setBulkMsg(`❌ Falha ao aplicar: ${(err as Error).message}`);
@@ -526,14 +551,30 @@ function Lancamentos() {
           onCancel={() => setForm(null)}
         />
       ) : (
-        <p>
+        <p style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
           <button onClick={() => setForm({ mode: "new" })} disabled={accounts.length === 0}>
             + Novo lançamento
           </button>
+          {!printOpen && (
+            <button onClick={() => setPrintOpen(true)} disabled={accounts.length === 0}>
+              📷 Lançar de imagem
+            </button>
+          )}
           {accounts.length === 0 && (
             <span className="muted"> — crie uma conta primeiro em “Contas financeiras”.</span>
           )}
         </p>
+      )}
+      {printOpen && user && (
+        <StatementImageImport
+          ownerId={user.uid}
+          accounts={accounts}
+          categories={categories}
+          costCenters={costCenters}
+          existing={txs ?? []}
+          onChanged={() => void load()}
+          onClose={() => setPrintOpen(false)}
+        />
       )}
 
       <div className="panel">
@@ -753,7 +794,19 @@ function Lancamentos() {
             marginBottom: "0.75rem",
           }}
         >
-          <span className="muted">{cf.filtered.length} lançamento(s)</span>
+          <span style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
+            <span className="muted">{cf.filtered.length} lançamento(s)</span>
+            {/* Resultado do último "Aplicar": a seleção é limpa e a barra de
+                seleção some, então ele aparece aqui. */}
+            {sel.count === 0 && bulkMsg && (
+              <span
+                className={`badge ${bulkMsg.startsWith("✅") ? "ok" : "warn"}`}
+                style={{ fontSize: "0.85rem" }}
+              >
+                {bulkMsg}
+              </span>
+            )}
+          </span>
           <button
             style={{ background: "var(--border)" }}
             onClick={exportCsv}
@@ -773,13 +826,11 @@ function Lancamentos() {
                   style={{ background: "var(--border)" }}
                   onClick={() => {
                     setBulkOpen(true);
-                    setBulkCat("");
-                    setBulkSub("");
-                    setBulkCenter("");
+                    resetBulk();
                     setBulkMsg("");
                   }}
                 >
-                  Editar categoria e centro de custo
+                  Editar data, categoria e centro de custo
                 </button>
                 {bulkMsg && (
                   <span
@@ -792,6 +843,14 @@ function Lancamentos() {
               </>
             ) : (
               <>
+                <span>Data:</span>
+                <DatePicker
+                  value={bulkDate}
+                  onChange={setBulkDate}
+                  allowEmpty
+                  placeholder="— não alterar —"
+                  ariaLabel="Nova data dos selecionados"
+                />
                 <span>Centro de custo:</span>
                 <SelectBox
                   value={bulkCenter}
@@ -869,9 +928,7 @@ function Lancamentos() {
                   disabled={bulkBusy}
                   onClick={() => {
                     setBulkOpen(false);
-                    setBulkCat("");
-                    setBulkSub("");
-                    setBulkCenter("");
+                    resetBulk();
                     setBulkMsg("");
                   }}
                 >

@@ -12,9 +12,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-// tesseract.js é importado sob demanda dentro da extração de imagens — não
-// entra no carregamento inicial da página.
-import type { Worker } from "tesseract.js";
+// tesseract.js é importado sob demanda (createOcrWorker) dentro da extração
+// de imagens — não entra no carregamento inicial da página.
+import { createOcrWorker, type OcrWorker as Worker } from "@/lib/ocr/tesseract";
 import { parseConversation, type ParsedRow } from "@/lib/pedidos-whatsapp/parser";
 import { downloadWorkbook, previewToText } from "@/lib/pedidos-whatsapp/export";
 import { computeFaturamento, summarizeRows } from "@/lib/pedidos-whatsapp/faturamento";
@@ -403,13 +403,7 @@ export function PedidosWhatsAppTool() {
           msg: "Carregando reconhecimento de texto (primeira vez pode demorar um pouco)...",
           type: undefined,
         });
-        const { createWorker } = await import("tesseract.js");
-        worker = await createWorker("por", 1, {
-          workerPath: "/tesseract/worker.min.js",
-          corePath: "/tesseract",
-          langPath: "/tesseract",
-          gzip: true,
-        });
+        worker = await createOcrWorker();
       }
 
       const texts: string[] = [];

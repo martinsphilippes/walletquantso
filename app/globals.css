@@ -25,9 +25,35 @@
   --sidebar-w-collapsed: 68px;
   --header-h: 60px;
   --radius: 12px;
+  /* Altura reservada no topo: barra de status (safe area) + a faixa que o
+     sistema borra logo abaixo dela no app da tela de início (bloco abaixo).
+     Tudo que fica preso no topo usa esta variável, nunca o env() direto. */
+  --top-clear: 0px;
+  --top-inset: calc(env(safe-area-inset-top, 0px) + var(--top-clear));
+}
+
+/* App da tela de início no iPhone/iPad (iOS/iPadOS 26 em diante): o sistema
+   desenha um desfoque que começa na barra de status e desce além dela, e o
+   toque nessa faixa não chega à página. Medido num print do iPad Pro 11":
+   barra de status 31 px, desfoque até 66 px — os botões do topo (44 a 80 px)
+   ficavam metade embaixo dele, borrados e sem responder. Tudo que é clicável
+   no topo desce 40 px. Só no app instalado e só no iOS/iPadOS (a propriedade
+   -webkit-touch-callout só existe lá): Safari em aba, computador e Android
+   ficam como estavam. */
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    :root { --top-clear: 40px; }
+  }
 }
 
 * { box-sizing: border-box; }
+
+html {
+  /* Rolagem automática (scrollIntoView, foco, âncora) para logo abaixo da
+     barra de cima, que é presa no topo. Os calendários e listas também leem
+     este valor para não abrir por baixo dela. */
+  scroll-padding-top: calc(var(--top-inset) + var(--header-h));
+}
 
 html, body {
   margin: 0;
@@ -61,7 +87,7 @@ h3 { font-size: 1rem; margin: 1rem 0 0.5rem; }
   top: 0;
   height: 100vh;
   height: 100dvh;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--top-inset);
   transition: width 0.18s ease, flex-basis 0.18s ease;
   overflow: hidden;
 }
@@ -129,16 +155,17 @@ h3 { font-size: 1rem; margin: 1rem 0 0.5rem; }
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 .topbar {
-  /* O fundo cobre a área da barra de status do iPhone/iPad (safe area) e os
-     botões ficam ABAIXO dela, onde dá para tocar. (Antes um "padding: 0 1rem"
-     depois do padding-top zerava esse espaço: os botões ficavam centralizados
-     metade embaixo da barra de status, borrados e sem responder ao toque.)
-     As laterais respeitam o recorte da câmera com o iPhone deitado. */
-  height: calc(var(--header-h) + env(safe-area-inset-top, 0px));
+  /* O fundo cobre a área da barra de status do iPhone/iPad e a faixa borrada
+     abaixo dela (--top-inset); os botões ficam ABAIXO disso, onde dá para
+     tocar. (Antes um "padding: 0 1rem" depois do padding-top zerava esse
+     espaço: os botões ficavam metade embaixo da barra de status, borrados e
+     sem responder ao toque.) As laterais respeitam o recorte da câmera com o
+     iPhone deitado. */
+  height: calc(var(--header-h) + var(--top-inset));
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: env(safe-area-inset-top, 0px) max(1rem, env(safe-area-inset-right, 0px)) 0
+  padding: var(--top-inset) max(1rem, env(safe-area-inset-right, 0px)) 0
     max(1rem, env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--border);
   /* Sólida: o conteúdo rolado não aparece por trás da barra. */
@@ -371,8 +398,9 @@ label { font-size: 0.9rem; }
 td .select-box { padding: 0.3rem 0.45rem; font-size: 0.8rem; border-radius: 6px; }
 table.dense td .select-box { padding: 0.25rem 0.4rem; font-size: 0.74rem; }
 
+/* Presa à página, junto da caixa (a posição vem do usePopover). */
 .select-box-list {
-  position: fixed;
+  position: absolute;
   z-index: 1000;
   overflow-y: auto;
   overscroll-behavior: contain;

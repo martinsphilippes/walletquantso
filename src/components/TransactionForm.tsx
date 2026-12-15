@@ -333,7 +333,7 @@ export function TransactionForm({
 const col: React.CSSProperties = { display: "flex", flexDirection: "column", gap: "0.2rem", flex: "1 1 160px" };
 
 /** Card clicável de conta (em vez de select): destaque na conta escolhida. */
-const accountCard = (active: boolean): React.CSSProperties => ({
+export const accountCard = (active: boolean): React.CSSProperties => ({
   padding: "0.45rem 0.9rem",
   borderRadius: 8,
   border: active ? "2px solid var(--accent)" : "1px solid var(--border)",
