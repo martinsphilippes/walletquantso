@@ -368,7 +368,7 @@ export function StatementImageImport({
     setBusy(true);
     setError("");
     try {
-      const n = await revertImport(ownerId, batchId);
+      const { transactions: n } = await revertImport(ownerId, batchId);
       setLines((prev) => prev.map((l) => (l.batchId === batchId ? { ...l, batchId: null } : l)));
       setDone(null);
       setError("");

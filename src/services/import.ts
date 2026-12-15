@@ -10,11 +10,14 @@ import {
   writeBatch,
   getDocs,
   query,
+  updateDoc,
   where,
 } from "firebase/firestore";
 import { db } from "./firebase";
 import { COLLECTIONS } from "./firestore";
 import { planCommit } from "@/lib/import/commit-plan";
+import { planLeftovers, planRevert, type RevertPlan } from "@/lib/import/revert-plan";
+import { liveList } from "./live-store";
 import { dedupHash, normalizeHeader, type NormalizedRow } from "@/lib/import/engine";
 import type {
   Account,
@@ -249,28 +252,93 @@ export async function commitImport(params: {
   };
 }
 
-/**
- * Undo a committed import: delete every transaction created by the batch, mark
- * the batch reverted, and append an audit entry. Accounts/categories created
- * during the import are intentionally left in place (they may now be in use).
- */
-export async function revertImport(ownerId: string, batchId: string): Promise<number> {
-  const now = Date.now();
-  // Owner-only query + in-memory match on importBatchId (avoids a composite index).
-  const snap = await getDocs(
-    query(collection(db, COLLECTIONS.transactions), where("ownerId", "==", ownerId)),
-  );
+/** Lê os lançamentos e títulos do dono (o lote pode ter criado uns ou outros). */
+async function loadTxsAndBills(ownerId: string): Promise<{ txs: Transaction[]; bills: Bill[] }> {
+  const [txSnap, billSnap] = await Promise.all([
+    getDocs(query(collection(db, COLLECTIONS.transactions), where("ownerId", "==", ownerId))),
+    getDocs(query(collection(db, COLLECTIONS.bills), where("ownerId", "==", ownerId))),
+  ]);
+  return {
+    txs: txSnap.docs.map((d) => ({ ...(d.data() as Transaction), id: d.id })),
+    bills: billSnap.docs.map((d) => ({ ...(d.data() as Bill), id: d.id })),
+  };
+}
 
-  const ids = snap.docs
-    .filter((d) => (d.data() as { importBatchId?: string | null }).importBatchId === batchId)
-    .map((d) => d.id);
-  for (let i = 0; i < ids.length; i += BATCH_LIMIT) {
-    const chunk = ids.slice(i, i + BATCH_LIMIT);
+/** O que desfazer a importação vai fazer — para mostrar antes de confirmar. */
+export async function previewRevert(ownerId: string, batchId: string): Promise<RevertPlan> {
+  const { txs, bills } = await loadTxsAndBills(ownerId);
+  return planRevert(batchId, txs, bills);
+}
+
+/**
+ * Importações já marcadas como desfeitas em que ainda sobrou algo (as de
+ * títulos desfeitas pelo Histórico antes da correção). Só informa: lê do
+ * cache vivo, sem gastar leituras; apagar de fato relê do servidor.
+ */
+export async function findRevertLeftovers(ownerId: string, batchIds: string[]): Promise<Record<string, RevertPlan>> {
+  if (batchIds.length === 0) return {};
+  const [txs, bills] = await Promise.all([
+    liveList<Transaction>(COLLECTIONS.transactions, ownerId),
+    liveList<Bill>(COLLECTIONS.bills, ownerId),
+  ]);
+  return planLeftovers(batchIds, txs, bills);
+}
+
+export interface RevertReport {
+  transactions: number;
+  bills: number;
+  /** Títulos que ficam e voltaram a ter valor em aberto. */
+  reopenedBills: number;
+  /** Pagamentos de títulos apagados que continuam em Lançamentos. */
+  keptPayments: number;
+}
+
+/**
+ * Desfaz uma importação, de lançamentos ou de títulos: apaga o que ela criou
+ * e desliga o que apontava para isso (ver planRevert), marca o lote como
+ * desfeito e registra na auditoria. O plano é refeito na hora a partir do
+ * banco, então repetir depois de uma falha no meio só completa o que faltou.
+ */
+export async function revertImport(ownerId: string, batchId: string): Promise<RevertReport> {
+  const now = Date.now();
+  const { txs, bills } = await loadTxsAndBills(ownerId);
+  const plan = planRevert(batchId, txs, bills);
+
+  // Primeiro as ligações, depois as exclusões: nada fica apontando para o vazio.
+  type Op = (b: ReturnType<typeof writeBatch>) => void;
+  const ops: Op[] = [
+    ...plan.unlinkTransactions.map<Op>((id) => (b) =>
+      b.update(doc(db, COLLECTIONS.transactions, id), { billId: null, billPaymentId: null }),
+    ),
+    ...plan.updateBills.map<Op>((u) => (b) => b.update(doc(db, COLLECTIONS.bills, u.id), { payments: u.payments })),
+    ...plan.deleteTransactions.map<Op>((id) => (b) => b.delete(doc(db, COLLECTIONS.transactions, id))),
+    ...plan.deleteBills.map<Op>((id) => (b) => b.delete(doc(db, COLLECTIONS.bills, id))),
+  ];
+  for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
     const batch = writeBatch(db);
-    for (const id of chunk) batch.delete(doc(db, COLLECTIONS.transactions, id));
+    for (const op of ops.slice(i, i + BATCH_LIMIT)) op(batch);
     await batch.commit();
   }
 
+  // Corridas de motorista ligadas a um título apagado ou que deixou de estar quitado.
+  const detached = new Set(plan.deleteBills);
+  const reopened = new Set(plan.updateBills.filter((u) => u.wasPaid && !u.isPaid).map((u) => u.id));
+  if (detached.size > 0 || reopened.size > 0) {
+    const rides = await getDocs(query(collection(db, COLLECTIONS.rides), where("ownerId", "==", ownerId)));
+    for (const d of rides.docs) {
+      const billId = (d.data() as { billId?: string | null }).billId;
+      if (!billId) continue;
+      if (detached.has(billId)) await updateDoc(d.ref, { billId: null, paidAt: null });
+      else if (reopened.has(billId)) await updateDoc(d.ref, { paidAt: null });
+    }
+  }
+
+  const report: RevertReport = {
+    transactions: plan.deleteTransactions.length,
+    bills: plan.deleteBills.length,
+    reopenedBills: plan.updateBills.length,
+    keptPayments: plan.unlinkTransactions.length,
+  };
   const finalBatch = writeBatch(db);
   finalBatch.update(doc(db, COLLECTIONS.importBatches, batchId), {
     status: "reverted",
@@ -280,12 +348,17 @@ export async function revertImport(ownerId: string, batchId: string): Promise<nu
     ownerId,
     action: "import_revert",
     importBatchId: batchId,
-    details: { deleted: ids.length },
+    details: {
+      deleted: report.transactions + report.bills,
+      deletedTransactions: plan.deleteTransactions,
+      deletedBills: plan.deleteBills,
+      reopenedBills: plan.updateBills.map((u) => u.id),
+      unlinkedTransactions: plan.unlinkTransactions,
+    },
     at: now,
   });
   await finalBatch.commit();
-
-  return ids.length;
+  return report;
 }
 
 /** Dedup key for a bill (title): kind + due date + amount (cents) + description. */
@@ -482,35 +555,6 @@ export async function commitBillsImport(params: {
     createdCostCenters: [...newCostCenters.values()],
     createdContacts: [...newContacts.values()],
   };
-}
-
-/** Undo a bills import: delete every title created by the batch. */
-export async function revertBillsImport(ownerId: string, batchId: string): Promise<number> {
-  const now = Date.now();
-  const snap = await getDocs(
-    query(collection(db, COLLECTIONS.bills), where("ownerId", "==", ownerId)),
-  );
-  const ids = snap.docs
-    .filter((d) => (d.data() as { importBatchId?: string | null }).importBatchId === batchId)
-    .map((d) => d.id);
-  for (let i = 0; i < ids.length; i += BATCH_LIMIT) {
-    const batch = writeBatch(db);
-    for (const id of ids.slice(i, i + BATCH_LIMIT)) batch.delete(doc(db, COLLECTIONS.bills, id));
-    await batch.commit();
-  }
-
-  const finalBatch = writeBatch(db);
-  finalBatch.update(doc(db, COLLECTIONS.importBatches, batchId), { status: "reverted", revertedAt: now });
-  finalBatch.set(doc(collection(db, COLLECTIONS.auditLog)), {
-    ownerId,
-    action: "import_revert",
-    importBatchId: batchId,
-    details: { kind: "bills", deleted: ids.length },
-    at: now,
-  });
-  await finalBatch.commit();
-
-  return ids.length;
 }
 
 /** Um lançamento lido de print de extrato, já conferido na tela. */

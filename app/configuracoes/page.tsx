@@ -12,6 +12,8 @@ import { PanelHead } from "@/components/PanelHead";
 import { useCallback, useEffect, useState } from "react";
 import { LoginGate } from "@/components/LoginGate";
 import { useAuth } from "@/services/auth-context";
+import { innerScrollOn, setInnerScroll } from "@/lib/ui/inner-scroll";
+import { KEY_DEBUG_TOGGLE } from "@/components/KeyDebug";
 
 interface TelegramState {
   configured: string | null;
@@ -31,6 +33,7 @@ export default function Page() {
       <h1>Configurações</h1>
       <LoginGate>
         <TelegramPanel />
+        <InnerScrollPanel />
       </LoginGate>
     </>
   );
@@ -202,6 +205,49 @@ function TelegramPanel() {
           <span className={`badge ${msg.startsWith("❌") ? "err" : "ok"}`}>{msg}</span>
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Teste para a tela que sobe sozinha ao digitar no iPad (app da tela de
+ * início com teclado físico): liga a rolagem interna só neste aparelho.
+ */
+function InnerScrollPanel() {
+  const [on, setOn] = useState(false);
+  useEffect(() => setOn(innerScrollOn()), []);
+  return (
+    <div className="panel">
+      <PanelHead id="rolagem-interna" title="iPad: tela que se mexe ao digitar (teste)" />
+      <p className="muted" style={{ marginTop: 0 }}>
+        No app da tela de início do iPad com teclado físico, o iPadOS às vezes sobe a tela sozinho
+        enquanto você digita. Este modo de teste faz o app rolar <strong>dentro da própria área</strong>,
+        em vez de rolar a página inteira — um contorno relatado para esse defeito. Vale{" "}
+        <strong>só para este aparelho</strong>; se piorar, é só desligar.
+      </p>
+      <label style={{ display: "flex", gap: "0.6rem", alignItems: "center", fontWeight: 600 }}>
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => {
+            setInnerScroll(e.target.checked);
+            setOn(e.target.checked);
+          }}
+        />
+        Rolar dentro do app (modo de teste)
+      </label>
+      <p className="muted" style={{ fontSize: "0.82rem", marginBottom: 0 }}>
+        Nesse modo, tocar na barra de status do iPad não volta mais ao topo. Para medir, ligue o{" "}
+        <button
+          type="button"
+          className="btn-ghost"
+          style={{ padding: "0.1rem 0.5rem", fontSize: "0.82rem" }}
+          onClick={() => window.dispatchEvent(new Event(KEY_DEBUG_TOGGLE))}
+        >
+          Teste do teclado
+        </button>{" "}
+        e digite num campo: ele mostra &quot;rolagem interna&quot; e anota se a tela andar sozinha.
+      </p>
     </div>
   );
 }

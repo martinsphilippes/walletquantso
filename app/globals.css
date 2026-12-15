@@ -219,6 +219,22 @@ h3 { font-size: 1rem; margin: 1rem 0 0.5rem; }
   .content, .container { padding: 1rem 1rem calc(4rem + env(safe-area-inset-bottom, 0px)); }
 }
 
+/* ---------- Rolagem interna (modo de teste do iPad) ----------
+   Ligado em Configurações, só no aparelho (src/lib/ui/inner-scroll.ts). A
+   página fica presa à janela e quem rola é a coluna principal, com a barra
+   de cima presa no topo dela. Só nas telas com o menu lateral (.shell): a
+   tela Rápido continua rolando a página. */
+html.inner-scroll:has(.shell) { height: 100%; overflow: hidden; }
+html.inner-scroll:has(.shell) body { position: fixed; inset: 0; overflow: hidden; }
+html.inner-scroll .shell { height: 100%; min-height: 0; }
+html.inner-scroll .sidebar { height: 100%; }
+html.inner-scroll .main-col {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  /* Rolagem automática (foco, scrollIntoView) para logo abaixo da barra. */
+  scroll-padding-top: calc(var(--top-inset) + var(--header-h));
+}
+
 /* ---------- Panels & cards ---------- */
 /* Cabeçalho de quadro com botão de minimizar (PanelHead): minimizado, tudo
    o que vem depois do cabeçalho dentro do quadro some. */

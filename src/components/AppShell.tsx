@@ -11,6 +11,7 @@ import { useAuth } from "@/services/auth-context";
 import { signOut } from "@/services/auth";
 import { UpdateButton } from "@/components/UpdateButton";
 import { KEY_DEBUG_TOGGLE } from "@/components/KeyDebug";
+import { innerScrollOn } from "@/lib/ui/inner-scroll";
 
 interface NavEntry {
   label: string;
@@ -142,6 +143,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (g) setOpen((prev) => (prev[g.key] ? prev : persistOpen({ ...prev, [g.key]: true })));
   }, [pathname]);
 
+  // Rolagem interna (teste do iPad): quem rola é a coluna principal, então a
+  // tela nova precisa começar do topo dela (o Next só volta a página).
+  const mainRef = useRef<HTMLDivElement>(null);
+  const shownPath = useRef(pathname);
+  useEffect(() => {
+    if (shownPath.current === pathname) return;
+    shownPath.current = pathname;
+    if (innerScrollOn() && mainRef.current) mainRef.current.scrollTop = 0;
+  }, [pathname]);
+
   // Acesso restrito só enxerga Motoristas/Corridas: qualquer outra rota volta
   // para lá (as regras do Firestore já bloqueiam os dados; isto é a cortesia).
   const restrictedHome = "/motoristas";
@@ -231,7 +242,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      <div className="main-col">
+      <div className="main-col" ref={mainRef}>
         <header className="topbar">
           <button
             className="icon-btn"
