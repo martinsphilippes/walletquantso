@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeFirestore } from "./testing/fake-firestore";
 import { todayBr } from "@/lib/br/date";
+import { settleLink } from "@/lib/telegram/billcode";
 import type { Account, Bill, Category, Transaction } from "@/types";
 
 let db = new FakeFirestore();
@@ -634,13 +635,15 @@ describe("baixa em lote por vencimento", () => {
     for (const id of ["h1", "h2", "h3"]) expect(getBill(id).payments).toHaveLength(0);
   });
 
-  it("outra data e 'cada um no seu vencimento'", async () => {
+  it("outra data e 'no vencimento' (um título só: o botão mostra a data dele)", async () => {
     await say("contas atrasadas pagas");
     expect(card().text).toContain("Energia");
     await tap("📅 Data");
-    await tap("Cada um no seu vencimento");
+    const due = shift(TODAY, -3);
+    await tap(`📆 No vencimento (${due.slice(8, 10)}/${due.slice(5, 7)})`);
+    expect(card().text).toContain("(no vencimento)");
     await tap("Confirmar");
-    expect(getBill("at").payments[0].date).toBe(shift(TODAY, -3));
+    expect(getBill("at").payments[0].date).toBe(due);
   });
 
   it("digitar outra data: a resposta atualiza o resumo", async () => {
@@ -1177,5 +1180,114 @@ describe("botões fixos e ajuda com os centros do dono", () => {
     await say("/start");
     expect(menuTexts(lastSent())).toEqual(BUTTONS);
     expect(lastSent().body.text).toContain("Dar baixa em contas a pagar");
+  });
+});
+
+describe("baixa por linha (o /baixa_… no fim de cada linha dos relatórios)", () => {
+  const GROUP = { id: -500, type: "group", title: "Financeiro" };
+  const ddmm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  const report = () => messages().map((m) => m.text).join("\n");
+
+  beforeEach(() => {
+    seed("bills", [
+      bill("clube", { description: "Clube", amount: 150, dueDate: shift(TODAY, -75), accountId: "cora" }),
+      bill("condo", { description: "Condomínio", amount: 870, dueDate: shift(TODAY, -75), accountId: "cora" }),
+      bill("hoje", { description: "Aluguel", amount: 1200, accountId: "nubank" }),
+    ]);
+  });
+
+  it("/contas no privado: cada linha leva o link da baixa do seu título", async () => {
+    await say("/contas");
+    const r = report();
+    expect(r).toContain(`Clube · R$ 150,00 · ${settleLink("clube")}`);
+    expect(r).toContain(`Condomínio · R$ 870,00 · ${settleLink("condo")}`);
+    expect(r).toContain(`Aluguel · R$ 1.200,00 · ${settleLink("hoje")}`);
+  });
+
+  it("tocar no link abre o resumo só daquele título; Confirmar baixa só ele", async () => {
+    await say(settleLink("condo"));
+    const c = card();
+    expect(c.text).toContain("Condomínio");
+    expect(c.text).not.toContain("Clube");
+    expect(c.buttons.map((b) => b.text)).toContain("✅ Confirmar baixa · R$ 870,00");
+    await tap("Confirmar");
+    expect(getBill("condo").payments).toHaveLength(1);
+    expect(getBill("condo").payments[0].date).toBe(TODAY);
+    expect(getBill("clube").payments).toHaveLength(0);
+    expect(getBill("hoje").payments).toHaveLength(0);
+  });
+
+  it("conta antiga paga em dia: 📆 No vencimento grava o pagamento na data do vencimento", async () => {
+    const due = shift(TODAY, -75);
+    await say(settleLink("clube"));
+    await tap("📅 Data");
+    await tap(`📆 No vencimento (${ddmm(due)})`);
+    expect(card().text).toContain("(no vencimento)");
+    await tap("Confirmar");
+    expect(getBill("clube").payments[0].date).toBe(due);
+  });
+
+  it("conta que ainda não venceu: sem o botão 'no vencimento' (seria hoje mesmo)", async () => {
+    await say(settleLink("hoje"));
+    await tap("📅 Data");
+    expect(card().buttons.map((b) => b.text).join(" | ")).not.toContain("vencimento");
+  });
+
+  it("link de um título já quitado ou que não existe: avisa, sem resumo", async () => {
+    await say(settleLink("condo"));
+    await tap("Confirmar");
+    await say(settleLink("condo"));
+    expect(lastMessage().text).toContain("<b>Condomínio</b> já está quitado");
+    await say("/baixa_zzzzzz");
+    expect(lastMessage().text).toContain("Não achei esse título");
+  });
+
+  it("/pagar e /receber no privado também têm o link; o de receber abre a baixa de conta a receber", async () => {
+    seed("bills", [bill("rec", { kind: "receivable", description: "Cliente Ana", amount: 300, accountId: "cora" })]);
+    await say("/pagar hoje");
+    expect(lastMessage().text).toContain(settleLink("hoje"));
+    await say("/receber hoje");
+    expect(lastMessage().text).toContain(settleLink("rec"));
+    await say(settleLink("rec"));
+    expect(card().text).toContain("Dar baixa — conta a receber");
+    await tap("Confirmar");
+    expect(getBill("rec").payments).toHaveLength(1);
+  });
+
+  it("dois títulos com o mesmo código (raríssimo): mostra os dois, sem marcar nenhum", async () => {
+    // Acha dois ids com o mesmo código (determinístico).
+    const seen = new Map<string, string>();
+    let pair: [string, string] | null = null;
+    for (let i = 0; !pair && i < 2_000_000; i++) {
+      const id = `t${i}`;
+      const code = settleLink(id);
+      const other = seen.get(code);
+      if (other) pair = [other, id];
+      else seen.set(code, id);
+    }
+    const [a, b] = pair!;
+    seed("bills", [
+      bill(a, { description: "Primeiro", accountId: "cora" }),
+      bill(b, { description: "Segundo", accountId: "cora" }),
+    ]);
+    await say(settleLink(a));
+    const c = card();
+    expect(c.text).toContain("Qual destes?");
+    expect(c.text).toContain("0 de 2 marcado(s)");
+    expect(c.buttons.some((x) => x.text.startsWith("✅ Confirmar"))).toBe(false);
+  });
+
+  it("no grupo: relatório sem links, e o link digitado não grava nada", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
+    await say("/contas", GROUP, 222);
+    expect(report()).not.toContain("/baixa_");
+    await say(settleLink("condo"), GROUP, 222);
+    expect(lastMessage().text).toContain("chat privado");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
+  });
+
+  it("a ajuda explica o link do fim da linha", async () => {
+    await say("/ajuda");
+    expect(lastMessage().text).toContain("/baixa_…");
   });
 });

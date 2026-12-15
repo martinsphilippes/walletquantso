@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { buildPayablesMessages, groupPayablesByAccount, escapeHtml } from "./payables-telegram";
 import type { Account, Bill } from "@/types";
+import { settleLink } from "@/lib/telegram/billcode";
 
 const acc = (id: string, name: string): Account => ({
   id,
@@ -91,5 +92,23 @@ describe("buildPayablesMessages", () => {
 
   it("escapeHtml protege & < >", () => {
     expect(escapeHtml("a & b <c>")).toBe("a &amp; b &lt;c&gt;");
+  });
+});
+
+describe("buildPayablesMessages com o link de baixa de cada linha", () => {
+  const bills = [
+    bill({ id: "b1", description: "Água", accountId: "c", dueDate: "2026-09-10" }),
+    bill({ id: "b2", description: "Luz", accountId: "b", dueDate: "2026-09-25" }),
+  ];
+
+  it("cada linha termina com o /baixa_… do seu título", () => {
+    const m = buildPayablesMessages(bills, accounts, "2026-09-21", { links: true }).join("\n");
+    expect(m).toContain(`🔴 10/09 · Água · R$\u00a0100,00 · ${settleLink("b1")}`);
+    expect(m).toContain(`⚪ 25/09 · Luz · R$\u00a0100,00 · ${settleLink("b2")}`);
+  });
+
+  it("sem pedir (grupo), as linhas ficam como antes", () => {
+    const m = buildPayablesMessages(bills, accounts, "2026-09-21").join("\n");
+    expect(m).not.toContain("/baixa_");
   });
 });

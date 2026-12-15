@@ -111,7 +111,8 @@ function TelegramPanel() {
         <strong>Desfazer</strong>. Os relatórios de contas a pagar chegam com botões de{" "}
         <strong>Dar baixa</strong> — no <code>/pagar</code>, um por centro de custo. Embaixo do campo de texto
         ficam botões fixos (<em>A pagar hoje</em>, <em>A pagar amanhã</em>, <em>Resumo do dia</em> e{" "}
-        <em>Ajuda</em>), e o <code>/ajuda</code> mostra exemplos com os seus próprios centros de custo. Só quem
+        <em>Ajuda</em>), e o <code>/ajuda</code> mostra exemplos com os seus próprios centros de custo. Nos
+        relatórios, cada linha termina com um link <code>/baixa_…</code> que dá baixa só naquela conta. Só quem
         vinculou, no chat privado, consegue gravar.
       </p>
 

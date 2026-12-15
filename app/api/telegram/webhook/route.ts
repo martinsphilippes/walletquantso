@@ -17,6 +17,8 @@
 //   /gasto <texto>   — lança uma despesa (ex.: /gasto 35,90 almoço).
 //   /receita <texto> — lança uma receita (ex.: /receita 1200 cliente João).
 //   /ajuda           — lista de comandos e exemplos.
+//   /baixa_<código>  — baixa de um título só (o link no fim de cada linha dos
+//                      relatórios /contas, /pagar e /receber, no chat privado).
 //
 // Texto livre (sem "/"), só no chat PRIVADO vinculado:
 //   "Rita Chaves pago", "contas a pagar hoje feito", "35,90 almoço nubank"…
@@ -39,8 +41,9 @@ import {
   sendReports,
   type TelegramSettings,
 } from "@/server/telegram";
-import { exampleCenters, handleCallback, handleText, isRequest, sendHelp } from "@/server/telegram-bot";
+import { exampleCenters, handleCallback, handleText, isRequest, openBillByCode, sendHelp } from "@/server/telegram-bot";
 import { menuCommand, menuPlaceholder } from "@/lib/telegram/menu";
+import { parseSettleLink } from "@/lib/telegram/billcode";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -177,6 +180,15 @@ export async function POST(req: Request) {
     const s = await ownerByChat(chatId);
     // Um comando encerra a pergunta que o robô tinha deixado em aberto.
     if (s?.awaiting) await saveSettings(s.ownerId, { awaiting: null });
+
+    // Link no fim de uma linha de relatório: a baixa só daquele título.
+    const code = parseSettleLink(cmd);
+    if (code) {
+      if (!s) await notLinked();
+      else if (!canWrite(s, msg.chat, msg.from?.id)) await sendMessage(chatId, PRIVATE_ONLY);
+      else await openBillByCode(s, code);
+      return NextResponse.json({ ok: true });
+    }
 
     const entryType = is("gasto") || is("despesa") ? "expense" : is("receita") ? "income" : null;
     if (entryType) {

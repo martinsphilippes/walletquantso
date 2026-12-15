@@ -168,6 +168,7 @@ export function helpWrite(centers: string[] = []): string {
     "• <code>contas a pagar hoje feito</code> — todas as que vencem hoje",
     "• <code>contas a pagar 20/12 pago</code> — as de outra data",
     "• <code>Fulano recebido</code> — baixa em conta a receber",
+    "• Nos relatórios (/contas, /pagar), o <code>/baixa_…</code> no fim de cada linha dá baixa só naquela conta",
     c1
       ? "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa"
       : "• No <code>/pagar hoje</code>, um botão dá baixa direto do relatório",
@@ -308,9 +309,12 @@ export async function ownerByChat(chatId: string): Promise<TelegramSettings | nu
 /**
  * Monta o relatório "contas a pagar por conta" do dono com o Admin SDK.
  * `buttons`: dar baixa nos que vencem hoje e nos atrasados (vai na última
- * mensagem do relatório).
+ * mensagem do relatório). `links`: o /baixa_… de cada linha (chat privado).
  */
-export async function payablesReport(ownerId: string): Promise<{ messages: string[]; buttons: Button[][] }> {
+export async function payablesReport(
+  ownerId: string,
+  links = false,
+): Promise<{ messages: string[]; buttons: Button[][] }> {
   const db = getAdminDb();
   const [billsSnap, accountsSnap] = await Promise.all([
     db.collection("bills").where("ownerId", "==", ownerId).get(),
@@ -319,7 +323,10 @@ export async function payablesReport(ownerId: string): Promise<{ messages: strin
   const bills = billsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Bill);
   const accounts = accountsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Account);
   const today = todayBr();
-  return { messages: buildPayablesMessages(bills, accounts, today), buttons: payablesReportButtons(bills, today) };
+  return {
+    messages: buildPayablesMessages(bills, accounts, today, { links }),
+    buttons: payablesReportButtons(bills, today),
+  };
 }
 
 /** Monta o relatório "gastos do mês por categoria" do dono. */
@@ -398,7 +405,10 @@ export async function sendDayBills(
   const contacts = contactsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Contact);
   const cats = catSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Category);
   const ccs = ccSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as CostCenter);
-  const messages = buildDayBillsMessages(kind, bills, accounts, contacts, cats, ccs, range, today);
+  // No chat privado (o que grava), cada linha leva o /baixa_… daquele título.
+  const messages = buildDayBillsMessages(kind, bills, accounts, contacts, cats, ccs, range, today, {
+    links: isPrivateChat(s.chatId),
+  });
   // O botão de baixa vai na última mensagem da lista (só no chat privado).
   const buttons = isPrivateChat(s.chatId) ? dayReportButtons(kind, bills, range, { categories: cats, costCenters: ccs }) : [];
   for (let i = 0; i < messages.length; i++) {
@@ -415,7 +425,7 @@ export async function sendReports(ownerId: string, kind: ReportKind = "all"): Pr
   if (!s?.chatId) throw new Error("Telegram ainda não vinculado.");
   const messages: Array<{ html: string; buttons?: Button[][] }> = [];
   if (kind === "payables" || kind === "all") {
-    const report = await payablesReport(ownerId);
+    const report = await payablesReport(ownerId, isPrivateChat(s.chatId));
     const buttons = isPrivateChat(s.chatId) ? report.buttons : [];
     report.messages.forEach((html, i) =>
       messages.push({ html, buttons: i === report.messages.length - 1 ? buttons : undefined }),
