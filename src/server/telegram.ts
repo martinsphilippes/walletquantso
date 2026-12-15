@@ -193,9 +193,15 @@ export function resetTelegramState(): void {
  * mensagens: os toques não chegariam. Confere uma vez por instância e, se
  * preciso, registra de novo no MESMO endereço, agora com os toques (sem
  * descartar nada pendente). Também atualiza o menu de comandos.
+ *
+ * Só a produção faz isso: o endereço registrado é o da produção, e um preview
+ * (ou o ambiente local) com outro TELEGRAM_WEBHOOK_SECRET trocaria o segredo
+ * do robô de produção, que passaria a recusar todas as mensagens.
  */
 export async function ensureWebhook(): Promise<void> {
   if (webhookChecked) return;
+  const vercelEnv = process.env.VERCEL_ENV;
+  if (vercelEnv && vercelEnv !== "production") return;
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
   if (!secret) return;
   const info = await api<{ url?: string; allowed_updates?: string[] }>("getWebhookInfo", {});

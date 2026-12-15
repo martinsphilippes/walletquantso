@@ -682,6 +682,17 @@ describe("baixa em lote por vencimento", () => {
     expect(set.body.allowed_updates).toEqual(["message", "callback_query"]);
     expect(set.body.url).toBe("https://app.test/api/telegram/webhook");
   });
+
+  it("preview do Vercel não mexe no webhook do robô de produção", async () => {
+    vi.stubEnv("VERCEL_ENV", "preview");
+    try {
+      await say("Contas a pagar hoje feito");
+      expect(card().buttons.length).toBeGreaterThan(0);
+      expect(sent.some((s) => s.method === "getWebhookInfo" || s.method === "setWebhook")).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("despesa e receita novas", () => {
