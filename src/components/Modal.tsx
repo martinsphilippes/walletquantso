@@ -48,7 +48,7 @@ export function Modal({
         display: "flex",
         alignItems: "flex-start",
         justifyContent: "center",
-        padding: "calc(env(safe-area-inset-top, 0px) + 16px) 12px calc(env(safe-area-inset-bottom, 0px) + 16px)",
+        padding: "calc(var(--top-inset) + 16px) 12px calc(env(safe-area-inset-bottom, 0px) + 16px)",
         overflowY: "auto",
       }}
     >

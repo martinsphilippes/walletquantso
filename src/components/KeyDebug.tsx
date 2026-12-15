@@ -63,11 +63,16 @@ const pageTop = () => window.visualViewport?.pageTop ?? window.scrollY;
 function screenInfo(): string {
   const vv = window.visualViewport;
   const full = document.documentElement.clientHeight;
-  if (!vv) return `janela ${full} px · rolagem ${Math.round(window.scrollY)}`;
+  // Espaço livre acima dos botões da barra de cima (barra de status + faixa
+  // borrada do app da tela de início): mostra se a folga do topo pegou.
+  const bar = document.querySelector<HTMLElement>(".topbar");
+  const top = bar ? ` · topo ${Math.round(parseFloat(getComputedStyle(bar).paddingTop) || 0)} px` : "";
+  if (!vv) return `janela ${full} px · rolagem ${Math.round(window.scrollY)}${top}`;
   const shown = Math.round(vv.height * vv.scale);
   const reserved = full - shown;
   return (
     `janela ${full} px · à vista ${shown} px · deslocada ${Math.round(vv.offsetTop)} px · rolagem ${Math.round(pageTop())}` +
+    top +
     (reserved > 120 ? ` · reservado p/ teclado ${reserved} px` : "")
   );
 }

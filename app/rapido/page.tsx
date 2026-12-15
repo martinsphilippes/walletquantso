@@ -41,7 +41,9 @@ import { SelectBox } from "@/components/SelectBox";
 
 export default function RapidoPage() {
   return (
-    <div style={{ maxWidth: 520, margin: "0 auto", padding: "0.75rem" }}>
+    // Sem a barra de cima aqui: o próprio conteúdo desce abaixo da barra de
+    // status e da faixa que o iPhone borra no app da tela de início.
+    <div style={{ maxWidth: 520, margin: "0 auto", padding: "calc(var(--top-inset) + 0.75rem) 0.75rem 0.75rem" }}>
       <LoginGate>
         <Rapido />
       </LoginGate>

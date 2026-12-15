@@ -40,15 +40,25 @@ function pageRect(el: Element): Box | null {
  * Parte da página que está à vista. A altura é a da tela inteira, sem
  * descontar teclado: as caixas do app não abrem o teclado da tela (inputMode
  * "none"), e o iPad às vezes desconta um teclado que nem aparece.
+ *
+ * O topo fica de fora: a barra de cima (presa no topo) e, no app da tela de
+ * início do iPhone/iPad, a faixa que o sistema borra e onde o toque não chega.
+ * O CSS publica essa altura em scroll-padding-top do <html> (globals.css).
  */
 function visiblePage(): Box {
   const vv = window.visualViewport;
   const scale = vv?.scale || 1;
+  const top = vv ? vv.pageTop : window.scrollY;
+  const height = document.documentElement.clientHeight / scale;
+  const reserved = Math.min(
+    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0,
+    height / 2,
+  );
   return {
     left: vv ? vv.pageLeft : window.scrollX,
-    top: vv ? vv.pageTop : window.scrollY,
+    top: top + reserved,
     width: vv ? vv.width : window.innerWidth,
-    height: document.documentElement.clientHeight / scale,
+    height: height - reserved,
   };
 }
 
