@@ -17,6 +17,7 @@
 
 import { useEffect, useState } from "react";
 import { isAppleTouch } from "@/lib/ui/device";
+import { innerScrollOn, scroller } from "@/lib/ui/inner-scroll";
 
 const STORE = "wq.keydebug";
 /** Evento que liga e desliga o quadro (disparado pela versão no menu). */
@@ -56,8 +57,12 @@ function browserName(): string {
 
 const clock = () => new Date().toLocaleTimeString("pt-BR");
 
-/** Onde a parte à vista começa na página (px). */
-const pageTop = () => window.visualViewport?.pageTop ?? window.scrollY;
+/**
+ * Onde a parte à vista começa no conteúdo (px). Com a rolagem interna, soma
+ * quanto a coluna principal rolou: a tela "andar" pode vir de qualquer um.
+ */
+const pageTop = () =>
+  (window.visualViewport?.pageTop ?? window.scrollY) + (innerScrollOn() ? (scroller()?.scrollTop ?? 0) : 0);
 
 /** Medidas da tela agora, em uma linha. */
 function screenInfo(): string {
@@ -67,12 +72,14 @@ function screenInfo(): string {
   // borrada do app da tela de início): mostra se a folga do topo pegou.
   const bar = document.querySelector<HTMLElement>(".topbar");
   const top = bar ? ` · topo ${Math.round(parseFloat(getComputedStyle(bar).paddingTop) || 0)} px` : "";
-  if (!vv) return `janela ${full} px · rolagem ${Math.round(window.scrollY)}${top}`;
+  const mode = innerScrollOn() ? " · rolagem interna" : "";
+  if (!vv) return `janela ${full} px · rolagem ${Math.round(pageTop())}${top}${mode}`;
   const shown = Math.round(vv.height * vv.scale);
   const reserved = full - shown;
   return (
     `janela ${full} px · à vista ${shown} px · deslocada ${Math.round(vv.offsetTop)} px · rolagem ${Math.round(pageTop())}` +
     top +
+    mode +
     (reserved > 120 ? ` · reservado p/ teclado ${reserved} px` : "")
   );
 }
@@ -154,7 +161,8 @@ export function KeyDebug() {
     const vv = window.visualViewport;
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("focusin", onFocusIn, true);
-    window.addEventListener("scroll", onMove);
+    // Captura: pega também a rolagem da coluna principal (rolagem interna).
+    document.addEventListener("scroll", onMove, true);
     vv?.addEventListener("scroll", onMove);
     vv?.addEventListener("resize", onMove);
     const tick = window.setInterval(() => {
@@ -165,7 +173,7 @@ export function KeyDebug() {
     return () => {
       window.removeEventListener("keydown", onKey, true);
       document.removeEventListener("focusin", onFocusIn, true);
-      window.removeEventListener("scroll", onMove);
+      document.removeEventListener("scroll", onMove, true);
       vv?.removeEventListener("scroll", onMove);
       vv?.removeEventListener("resize", onMove);
       window.clearInterval(tick);

@@ -1,5 +1,6 @@
 "use client";
 
+import { scrollToTop } from "@/lib/ui/inner-scroll";
 import { brl } from "@/lib/br/money";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { maskBrAmount, parseBrCurrency } from "@/lib/br/parse";
@@ -1079,7 +1080,7 @@ function Dashboard() {
                         style={{ background: "var(--border)", padding: "0.3rem 0.6rem" }}
                         onClick={() => {
                           setForm({ mode: "clone", tx: t });
-                          if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+                          if (typeof window !== "undefined") scrollToTop();
                         }}
                       >
                         Clonar

@@ -21,7 +21,6 @@ import {
   commitImport,
   revertImport,
   commitBillsImport,
-  revertBillsImport,
   type CommitReport,
 } from "@/services/import";
 import Link from "next/link";
@@ -161,8 +160,7 @@ function Importer() {
     setBusy(true);
     setError("");
     try {
-      if (importedAsBills) await revertBillsImport(user.uid, report.batchId);
-      else await revertImport(user.uid, report.batchId);
+      await revertImport(user.uid, report.batchId);
       setReverted(true);
     } catch (err) {
       setError(`Falha ao desfazer: ${(err as Error).message}`);

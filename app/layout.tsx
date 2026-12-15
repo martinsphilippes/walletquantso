@@ -4,6 +4,7 @@ import { AuthProvider } from "@/services/auth-context";
 import { AppShell } from "@/components/AppShell";
 import { TabNavigation } from "@/components/TabNavigation";
 import { KeyDebug } from "@/components/KeyDebug";
+import { INNER_SCROLL_BOOT } from "@/lib/ui/inner-scroll";
 
 export const metadata: Metadata = {
   title: "WalletQuantso",
@@ -32,7 +33,13 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="pt-BR">
+    // suppressHydrationWarning: o script abaixo pode pôr a classe do modo de
+    // rolagem interna no <html> antes de o React assumir a página.
+    <html lang="pt-BR" suppressHydrationWarning>
+      <head>
+        {/* Rolagem interna (teste do iPad, em Configurações): liga antes de pintar. */}
+        <script dangerouslySetInnerHTML={{ __html: INNER_SCROLL_BOOT }} />
+      </head>
       <body>
         {/* Tab / Shift+Tab entre os campos em qualquer tela (inclusive no iPad). */}
         <TabNavigation />
