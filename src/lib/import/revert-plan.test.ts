@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { planRevert } from "./revert-plan";
+import { planLeftovers, planRevert } from "./revert-plan";
 import type { Bill, Transaction } from "@/types";
 
 const tx = (id: string, over: Partial<Transaction> = {}): Transaction => ({
@@ -103,5 +103,21 @@ describe("planRevert", () => {
       updateBills: [],
       unlinkTransactions: [],
     });
+  });
+});
+
+describe("planLeftovers", () => {
+  it("acha só os lotes desfeitos que ainda têm registros", () => {
+    const bills = [
+      bill("t1", { importBatchId: "VELHO" }), // títulos que o desfazer antigo deixou
+      bill("t2", { importBatchId: "VELHO" }),
+      bill("t3"),
+    ];
+    const txs = [tx("baixa", { billId: "t1", billPaymentId: "p1" }), tx("x", { importBatchId: "OUTRO" })];
+    const out = planLeftovers(["VELHO", "LIMPO"], txs, bills);
+    expect(Object.keys(out)).toEqual(["VELHO"]);
+    expect(out.VELHO.deleteBills.sort()).toEqual(["t1", "t2"]);
+    expect(out.VELHO.unlinkTransactions).toEqual(["baixa"]);
+    expect(planLeftovers([], txs, bills)).toEqual({});
   });
 });

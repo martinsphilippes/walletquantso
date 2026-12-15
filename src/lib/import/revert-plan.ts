@@ -58,3 +58,20 @@ export function planRevert(batchId: string, txs: Transaction[], bills: Bill[]): 
 
   return { deleteTransactions: [...delTx], deleteBills: [...delBills], updateBills, unlinkTransactions };
 }
+
+/** Ainda há registros do lote para apagar? */
+export const hasLeftovers = (p: RevertPlan): boolean => p.deleteTransactions.length + p.deleteBills.length > 0;
+
+/**
+ * Lotes já marcados como desfeitos em que ainda sobraram registros — até a
+ * correção, desfazer uma importação de títulos pelo Histórico só marcava o
+ * lote. Devolve o plano para terminar o serviço, só dos lotes com sobras.
+ */
+export function planLeftovers(batchIds: string[], txs: Transaction[], bills: Bill[]): Record<string, RevertPlan> {
+  const out: Record<string, RevertPlan> = {};
+  for (const id of batchIds) {
+    const p = planRevert(id, txs, bills);
+    if (hasLeftovers(p)) out[id] = p;
+  }
+  return out;
+}

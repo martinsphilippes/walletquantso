@@ -5,7 +5,8 @@ import { loadErrorMessage } from "@/lib/errors";
 import { LoginGate } from "@/components/LoginGate";
 import { useAuth } from "@/services/auth-context";
 import { listImportBatches } from "@/services/firestore";
-import { previewRevert, revertImport, type RevertReport } from "@/services/import";
+import { findRevertLeftovers, previewRevert, revertImport, type RevertReport } from "@/services/import";
+import { onListsChange } from "@/services/live-store";
 import type { RevertPlan } from "@/lib/import/revert-plan";
 import { useColumnFilters, FilterRow, type ColFilterDef } from "@/components/ColumnFilter";
 import type { ImportBatch } from "@/types";
@@ -36,6 +37,9 @@ function History() {
   // Confirmação na própria tela (a caixa do navegador falha no iPad), com o
   // que vai ser apagado calculado antes.
   const [asking, setAsking] = useState<{ id: string; plan: RevertPlan | null } | null>(null);
+  // Lotes desfeitos que deixaram registros para trás (o desfazer antigo de
+  // títulos só marcava o lote): o que sobrou de cada um.
+  const [leftovers, setLeftovers] = useState<Record<string, RevertPlan>>({});
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -51,6 +55,22 @@ function History() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Usa o cache vivo (não gasta leituras) e confere de novo quando os dados
+  // mudam — inclusive logo depois de apagar as sobras.
+  const checkLeftovers = useCallback(async () => {
+    if (!user || !batches) return;
+    const ids = batches.filter((b) => b.status === "reverted" && b.id).map((b) => b.id!);
+    try {
+      setLeftovers(await findRevertLeftovers(user.uid, ids));
+    } catch {
+      /* só informativo: sem a verificação a tela segue normal */
+    }
+  }, [user, batches]);
+  useEffect(() => {
+    void checkLeftovers();
+  }, [checkLeftovers]);
+  useEffect(() => onListsChange(() => void checkLeftovers()), [checkLeftovers]);
 
   async function askUndo(batch: ImportBatch) {
     if (!user || !batch.id) return;
@@ -73,9 +93,9 @@ function History() {
     setError("");
     try {
       const r = await revertImport(user.uid, batch.id);
+      await load(); // a linha e o aviso mudam juntos
       setAsking(null);
       setMsg(reportText(r));
-      await load();
     } catch (err) {
       setError(`Falha ao desfazer: ${(err as Error).message}`);
     } finally {
@@ -121,68 +141,93 @@ function History() {
             <FilterRow defs={defs} cf={cf} />
           </thead>
           <tbody>
-            {cf.filtered.map((b) => (
-              <Fragment key={b.id}>
-                <tr>
-                  <td>{new Date(b.createdAt).toLocaleString("pt-BR")}</td>
-                  <td>{b.sourceFileName}</td>
-                  <td>
-                    <StatusBadge status={b.status} />
-                  </td>
-                  <td>{b.counts.imported}</td>
-                  <td>{b.counts.ignored}</td>
-                  <td>
-                    {b.status === "committed" ? (
-                      <button
-                        style={{ background: "var(--err)" }}
-                        disabled={busyId !== null || asking?.id === b.id}
-                        onClick={() => askUndo(b)}
-                      >
-                        {busyId === b.id ? "Desfazendo…" : "Desfazer"}
-                      </button>
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                  </td>
-                </tr>
-                {asking && asking.id === b.id && (
+            {cf.filtered.map((b) => {
+              const left = b.id ? leftovers[b.id] : undefined;
+              return (
+                <Fragment key={b.id}>
                   <tr>
-                    <td colSpan={6} style={{ background: "var(--bg)" }}>
-                      {!asking.plan ? (
-                        <span className="muted">Verificando o que esta importação criou…</span>
+                    <td>{new Date(b.createdAt).toLocaleString("pt-BR")}</td>
+                    <td>{b.sourceFileName}</td>
+                    <td>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem" }}>
+                        <StatusBadge status={b.status} />
+                        {left && <span className="badge warn">{leftText(left)}</span>}
+                      </div>
+                    </td>
+                    <td>{b.counts.imported}</td>
+                    <td>{b.counts.ignored}</td>
+                    <td>
+                      {b.status === "committed" ? (
+                        <button
+                          style={{ background: "var(--err)" }}
+                          disabled={busyId !== null || asking?.id === b.id}
+                          onClick={() => askUndo(b)}
+                        >
+                          {busyId === b.id ? "Desfazendo…" : "Desfazer"}
+                        </button>
+                      ) : left ? (
+                        <button
+                          style={{ background: "var(--err)" }}
+                          disabled={busyId !== null || asking?.id === b.id}
+                          onClick={() => askUndo(b)}
+                        >
+                          {busyId === b.id ? "Apagando…" : "Apagar o que sobrou"}
+                        </button>
                       ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                          <div>
-                            <strong>Desfazer “{b.sourceFileName}”?</strong>
-                            <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.2rem" }}>
-                              {planLines(asking.plan).map((t) => (
-                                <li key={t}>{t}</li>
-                              ))}
-                            </ul>
-                          </div>
-                          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                            <button
-                              className="btn-danger"
-                              disabled={busyId !== null}
-                              onClick={() => undo(b)}
-                            >
-                              {busyId === b.id ? "Desfazendo…" : "Confirmar: desfazer"}
-                            </button>
-                            <button
-                              className="btn-ghost"
-                              disabled={busyId !== null}
-                              onClick={() => setAsking(null)}
-                            >
-                              Cancelar
-                            </button>
-                          </div>
-                        </div>
+                        <span className="muted">—</span>
                       )}
                     </td>
                   </tr>
-                )}
-              </Fragment>
-            ))}
+                  {asking && asking.id === b.id && (
+                    <tr>
+                      <td colSpan={6} style={{ background: "var(--bg)" }}>
+                        {!asking.plan ? (
+                          <span className="muted">Verificando o que esta importação criou…</span>
+                        ) : (
+                          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                            <div>
+                              <strong>
+                                {b.status === "reverted" ? "Terminar de desfazer" : "Desfazer"} “{b.sourceFileName}”?
+                              </strong>
+                              {b.status === "reverted" && (
+                                <div className="muted" style={{ fontSize: "0.85rem" }}>
+                                  Ela já está marcada como desfeita, mas o que ela criou não foi apagado.
+                                </div>
+                              )}
+                              <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.2rem" }}>
+                                {planLines(asking.plan).map((t) => (
+                                  <li key={t}>{t}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                              <button
+                                className="btn-danger"
+                                disabled={busyId !== null}
+                                onClick={() => undo(b)}
+                              >
+                                {busyId === b.id
+                                  ? "Desfazendo…"
+                                  : b.status === "reverted"
+                                    ? "Confirmar: apagar o que sobrou"
+                                    : "Confirmar: desfazer"}
+                              </button>
+                              <button
+                                className="btn-ghost"
+                                disabled={busyId !== null}
+                                onClick={() => setAsking(null)}
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -206,6 +251,15 @@ function planLines(p: RevertPlan): string[] {
   if (out.length === 0)
     out.push("Não sobrou nada desta importação para apagar (já foi excluído); ela só será marcada como desfeita.");
   return out;
+}
+
+/** O que sobrou de um lote já desfeito, para o aviso ao lado do status. */
+function leftText(p: RevertPlan): string {
+  const parts = [
+    p.deleteBills.length > 0 ? `${p.deleteBills.length} título(s)` : "",
+    p.deleteTransactions.length > 0 ? `${p.deleteTransactions.length} lançamento(s)` : "",
+  ].filter(Boolean);
+  return `sobrou: ${parts.join(" e ")}`;
 }
 
 function reportText(r: RevertReport): string {

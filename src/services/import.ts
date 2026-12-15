@@ -16,7 +16,8 @@ import {
 import { db } from "./firebase";
 import { COLLECTIONS } from "./firestore";
 import { planCommit } from "@/lib/import/commit-plan";
-import { planRevert, type RevertPlan } from "@/lib/import/revert-plan";
+import { planLeftovers, planRevert, type RevertPlan } from "@/lib/import/revert-plan";
+import { liveList } from "./live-store";
 import { dedupHash, normalizeHeader, type NormalizedRow } from "@/lib/import/engine";
 import type {
   Account,
@@ -267,6 +268,20 @@ async function loadTxsAndBills(ownerId: string): Promise<{ txs: Transaction[]; b
 export async function previewRevert(ownerId: string, batchId: string): Promise<RevertPlan> {
   const { txs, bills } = await loadTxsAndBills(ownerId);
   return planRevert(batchId, txs, bills);
+}
+
+/**
+ * Importações já marcadas como desfeitas em que ainda sobrou algo (as de
+ * títulos desfeitas pelo Histórico antes da correção). Só informa: lê do
+ * cache vivo, sem gastar leituras; apagar de fato relê do servidor.
+ */
+export async function findRevertLeftovers(ownerId: string, batchIds: string[]): Promise<Record<string, RevertPlan>> {
+  if (batchIds.length === 0) return {};
+  const [txs, bills] = await Promise.all([
+    liveList<Transaction>(COLLECTIONS.transactions, ownerId),
+    liveList<Bill>(COLLECTIONS.bills, ownerId),
+  ]);
+  return planLeftovers(batchIds, txs, bills);
 }
 
 export interface RevertReport {
