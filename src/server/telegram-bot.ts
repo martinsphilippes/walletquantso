@@ -18,11 +18,13 @@ import {
   answerCallback,
   editMessage,
   helpText,
+  isPrivateChat,
   saveSettings,
   sendDayBills,
   sendMessage,
   type TelegramSettings,
 } from "./telegram";
+import { menuPlaceholder } from "@/lib/telegram/menu";
 import { audit, createEntry, removeEntry, settleBill, undoSettle, type SettleOutcome } from "./telegram-ledger";
 import { todayBr } from "@/lib/br/date";
 import { brl } from "@/lib/br/money";
@@ -121,6 +123,35 @@ async function list<T>(coll: string, ownerId: string, fresh = false): Promise<T[
 export function resetBotCache(): void {
   cache.clear();
   memoryCache.clear();
+}
+
+// ── Ajuda e botões fixos ───────────────────────────────────────────────────
+
+/** Até dois centros de custo do dono, em ordem alfabética, para os exemplos. */
+export async function exampleCenters(ownerId: string): Promise<string[]> {
+  const names = (await list<CostCenter>("costCenters", ownerId)).map((c) => (c.name ?? "").trim()).filter(Boolean);
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b, "pt-BR")).slice(0, 2);
+}
+
+/**
+ * Manda a ajuda. `writer`: o vínculo de quem pode gravar neste chat (o
+ * privado do dono) — aí vão os exemplos com os centros dele e os botões
+ * fixos. Sem ele, só as consultas; num chat privado sem vínculo, também tira
+ * botões fixos que tenham sobrado de um vínculo antigo.
+ */
+export async function sendHelp(chatId: string, writer: TelegramSettings | null): Promise<void> {
+  if (!writer) {
+    const priv = isPrivateChat(chatId);
+    await sendMessage(
+      chatId,
+      helpText(false) + (priv ? "\n\nPara usar, vincule este chat em <b>Configurações › Telegram</b> no app." : ""),
+      undefined,
+      priv ? "remove" : undefined,
+    );
+    return;
+  }
+  const centers = await exampleCenters(writer.ownerId);
+  await sendMessage(chatId, helpText(true, centers), undefined, { placeholder: menuPlaceholder(centers) });
 }
 
 async function billsByIds(ownerId: string, ids: string[]): Promise<Map<string, Bill>> {
@@ -318,9 +349,9 @@ export async function handleText(s: TelegramSettings, text: string, forced?: "ex
     if (forced) p.type = forced;
     return p;
   });
-  // Nada que pareça pedido: ajuda, sem gastar leitura nenhuma.
+  // Nada que pareça pedido: ajuda (só os centros de custo, para os exemplos).
   if (!parsed.some((p) => p.verb || p.bulk || p.amount != null)) {
-    await sendMessage(chatId, helpText());
+    await sendHelp(chatId, s);
     return;
   }
 
@@ -360,12 +391,13 @@ export async function handleText(s: TelegramSettings, text: string, forced?: "ex
     }
   }
   if (unknown.length > 0) {
-    await sendMessage(
-      chatId,
-      parsed.length === 1
-        ? helpText()
-        : `Não entendi: ${unknown.map((u) => `"<i>${esc(u)}</i>"`).join(", ")}.\nMande /ajuda para ver exemplos.`,
-    );
+    if (parsed.length === 1) await sendHelp(chatId, s);
+    else {
+      await sendMessage(
+        chatId,
+        `Não entendi: ${unknown.map((u) => `"<i>${esc(u)}</i>"`).join(", ")}.\nMande /ajuda para ver exemplos.`,
+      );
+    }
   }
 }
 

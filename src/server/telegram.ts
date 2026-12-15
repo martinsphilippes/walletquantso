@@ -11,8 +11,9 @@ import { buildPayablesMessages } from "@/lib/reports/payables-telegram";
 import { buildExpensesMessages } from "@/lib/reports/expenses-telegram";
 import { buildCostCenterDetailMessages, buildCostCentersMessages } from "@/lib/reports/costcenters-telegram";
 import { buildDayBillsMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
-import { dayReportButtons, payablesReportButtons, type Button } from "@/lib/telegram/cards";
+import { dayReportButtons, esc, payablesReportButtons, type Button } from "@/lib/telegram/cards";
 import type { AskField } from "@/lib/telegram/draft";
+import { menuMarkup } from "@/lib/telegram/menu";
 import { todayBr } from "@/lib/br/date";
 import type { Account, Bill, Category, Contact, CostCenter, Transaction } from "@/types";
 
@@ -60,19 +61,34 @@ const inlineKeyboard = (keyboard: Button[][]) => ({
 });
 
 /**
- * Envia uma mensagem em HTML, opcionalmente com botões. Devolve o id da
- * mensagem (para editar depois, quando o resumo muda).
+ * Botões fixos embaixo do campo de texto (ver lib/telegram/menu): mostrar,
+ * com a dica do campo, ou tirar.
  */
-export async function sendMessage(chatId: string, html: string, keyboard?: Button[][]): Promise<number> {
+export type Menu = { placeholder: string } | "remove";
+
+/**
+ * Envia uma mensagem em HTML, opcionalmente com botões. Devolve o id da
+ * mensagem (para editar depois, quando o resumo muda). `menu`: botões fixos
+ * do chat; o Telegram aceita um tipo de botão por mensagem, então só vale
+ * numa mensagem sem `keyboard`.
+ */
+export async function sendMessage(chatId: string, html: string, keyboard?: Button[][], menu?: Menu): Promise<number> {
   const withButtons = !!keyboard && keyboard.length > 0;
   // Botão só funciona se o Telegram entregar os toques a este servidor.
   if (withButtons) await ensureWebhook().catch(() => {});
+  const markup = withButtons
+    ? inlineKeyboard(keyboard)
+    : menu === "remove"
+      ? { remove_keyboard: true }
+      : menu
+        ? menuMarkup(menu.placeholder)
+        : null;
   const sent = await api<{ message_id: number }>("sendMessage", {
     chat_id: chatId,
     text: html,
     parse_mode: "HTML",
     disable_web_page_preview: true,
-    ...(withButtons ? { reply_markup: inlineKeyboard(keyboard) } : {}),
+    ...(markup ? { reply_markup: markup } : {}),
   });
   return sent.message_id;
 }
@@ -135,33 +151,60 @@ export const BOT_COMMANDS: Array<{ command: string; description: string }> = [
   { command: "ajuda", description: "Lista de comandos" },
 ];
 
-/** Como lançar e dar baixa escrevendo (HTML). */
-export const HELP_WRITE =
-  "<b>Dar baixa em contas a pagar</b> (escreva do seu jeito)\n" +
-  "• <code>Rita Chaves pago</code> — as do centro de custo Rita Chaves que vencem hoje (os grupos do /pagar)\n" +
-  "• <code>Fulano pago</code> — o título com esse nome (o de hoje, se houver)\n" +
-  "• <code>Rita Chaves pago ontem</code> ou <code>Fulano pago 200</code> — com data ou valor parcial\n" +
-  "• <code>Rita Chaves atrasadas pagas</code> — as vencidas do centro\n" +
-  "• <code>contas a pagar hoje feito</code> — todas as que vencem hoje\n" +
-  "• <code>contas a pagar 20/12 pago</code> — as de outra data\n" +
-  "• <code>Fulano recebido</code> — baixa em conta a receber\n" +
-  "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa\n\n" +
-  "<b>Lançar despesa ou receita</b>\n" +
-  "• <code>35,90 almoço nubank</code> — despesa\n" +
-  "• <code>recebi 1.200 cliente João</code> — receita\n\n" +
-  "Antes de gravar, o robô mostra um resumo: você confere, ajusta pelos botões e toca em <b>Confirmar</b>. " +
-  "Depois de gravado ainda dá para <b>Desfazer</b>. Várias linhas numa mensagem viram vários pedidos.";
+/**
+ * Como dar baixa e lançar escrevendo (HTML). Os exemplos usam os centros de
+ * custo do próprio dono (`centers`, na ordem em que devem aparecer); sem
+ * centro cadastrado, ficam só os exemplos que servem para qualquer um.
+ */
+export function helpWrite(centers: string[] = []): string {
+  const [c1, c2] = centers.map(esc);
+  return [
+    "<b>Dar baixa em contas a pagar</b> (escreva do seu jeito)",
+    ...(c1 ? [`• <code>${c1} pago</code> — as do centro de custo ${c1} que vencem hoje (os grupos do /pagar)`] : []),
+    ...(c2 ? [`• <code>${c1} e ${c2} pagos</code> — dois centros de uma vez`] : []),
+    "• <code>Fulano pago</code> — o título com esse nome (o de hoje, se houver)",
+    `• <code>${c1 ?? "Fulano"} pago ontem</code> ou <code>Fulano pago 200</code> — com data ou valor parcial`,
+    ...(c1 ? [`• <code>${c1} atrasadas pagas</code> — as vencidas do centro`] : []),
+    "• <code>contas a pagar hoje feito</code> — todas as que vencem hoje",
+    "• <code>contas a pagar 20/12 pago</code> — as de outra data",
+    "• <code>Fulano recebido</code> — baixa em conta a receber",
+    c1
+      ? "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa"
+      : "• No <code>/pagar hoje</code>, um botão dá baixa direto do relatório",
+    "",
+    "<b>Lançar despesa ou receita</b>",
+    "• <code>35,90 almoço nubank</code> — despesa",
+    "• <code>recebi 1.200 cliente João</code> — receita",
+    "",
+    "Antes de gravar, o robô mostra um resumo: você confere, ajusta pelos botões e toca em <b>Confirmar</b>. " +
+      "Depois de gravado ainda dá para <b>Desfazer</b>. Várias linhas numa mensagem viram vários pedidos.",
+  ].join("\n");
+}
 
 /**
- * Texto de ajuda (HTML). `write`: inclui como dar baixa e lançar — só faz
- * sentido no chat privado, o único que grava.
+ * Texto de ajuda (HTML). `write`: inclui como dar baixa e lançar, com os
+ * exemplos dos centros de custo do dono — só faz sentido no chat privado, o
+ * único que grava (e o único com os botões fixos).
  */
-export function helpText(write = true): string {
+export function helpText(write = true, centers: string[] = []): string {
   return (
-    (write ? `${HELP_WRITE}\n\n` : "") +
+    (write ? `${helpWrite(centers)}\n\n` : "") +
     "<b>Consultas</b>\n" +
     BOT_COMMANDS.map((c) => `/${c.command} — ${c.description}`).join("\n") +
-    "\n\nTodo dia às 7h chegam /contas, /gastos e /centros automaticamente."
+    "\n\nTodo dia às 7h chegam /contas, /gastos e /centros automaticamente." +
+    (write ? "\nOs botões embaixo do campo de texto abrem o /pagar de hoje e de amanhã, o resumo do dia e esta ajuda." : "")
+  );
+}
+
+/** Resposta ao vínculo feito pelo /start <código>, com exemplo do centro do dono. */
+export function linkedText(isPrivate: boolean, centers: string[] = []): string {
+  const c1 = centers.map(esc)[0];
+  return (
+    "✅ Vinculado! Todo dia de manhã você recebe as contas a pagar por conta, os gastos do mês por categoria e o resultado por centro de custo. Comandos: /contas, /gastos, /centros ou /tudo (os três)." +
+    (isPrivate
+      ? `\n\nPara dar baixa, é só escrever: ${c1 ? `<code>${c1} pago</code> ou ` : ""}<code>contas a pagar hoje feito</code>. ` +
+        "Para lançar: <code>35,90 almoço</code>. Os botões embaixo do campo de texto abrem os relatórios com um toque; mande /ajuda para ver tudo."
+      : "\n\nPara dar baixa e lançar pelo Telegram, vincule o seu chat <b>privado</b> com o robô: grupo só recebe os relatórios.")
   );
 }
 

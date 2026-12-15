@@ -168,10 +168,10 @@ O que escrever no chat:
 
 | Você escreve | O robô prepara |
 | --- | --- |
-| `Rita Chaves pago` | baixa das contas do **centro de custo** Rita Chaves que vencem hoje — os mesmos grupos do `/pagar` |
+| `Padaria Central pago` | baixa das contas do **centro de custo** Padaria Central que vencem hoje — os mesmos grupos do `/pagar` |
 | `Fulano pago` | baixa do título com esse nome (descrição, contato ou nº do documento; aceita só o começo do nome e erro de digitação) — marca o que vence hoje, se houver |
-| `Rita Chaves pago ontem` · `Fulano pago 200` | com outra data de pagamento ou valor parcial |
-| `Rita Chaves atrasadas pagas` | baixa das vencidas do centro |
+| `Padaria Central pago ontem` · `Fulano pago 200` | com outra data de pagamento ou valor parcial |
+| `Padaria Central atrasadas pagas` | baixa das vencidas do centro |
 | `contas a pagar hoje feito` · só `feito` | baixa de todos os títulos que vencem hoje |
 | `contas a pagar 20/12 pago` · `contas atrasadas pagas` | baixa dos títulos de outro vencimento, ou dos atrasados |
 | `Fulano recebido` | baixa de conta a receber |
@@ -183,6 +183,14 @@ O nome é procurado primeiro nos **centros de custo** e depois nos títulos.
 Ficam marcados os do dia (o dito na frase ou hoje); sem nenhum nesse dia, os
 do último dia antes dele. No `/pagar <data>`, cada centro de custo ganha um
 botão de baixa próprio.
+
+No chat privado ficam **botões fixos** embaixo do campo de texto:
+**📋 A pagar hoje**, **📅 A pagar amanhã**, **📊 Resumo do dia** (o `/tudo`) e
+**❓ Ajuda** — tocar num deles é o mesmo que mandar o comando. Com o
+`/pagar hoje` e o botão de cada centro, a baixa sai em três toques, sem
+digitar. Os botões aparecem no vínculo e a cada `/ajuda`. Os exemplos do
+`/ajuda` (e a dica no campo de texto) usam os **centros de custo do próprio
+dono**, lidos na hora — nada fica fixo no código.
 
 Como funciona, e por quê:
 
