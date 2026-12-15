@@ -23,6 +23,7 @@ import {
   type TransactionInput,
 } from "@/services/transactions";
 import { TransactionForm } from "@/components/TransactionForm";
+import { StatementImageImport } from "@/components/StatementImageImport";
 import { useColumnFilters, FilterRow, type ColFilterDef } from "@/components/ColumnFilter";
 import { MultiSelect } from "@/components/MultiSelect";
 import { computeFee, feeAccountFor, linkedChargesFor } from "@/lib/fees/fee";
@@ -98,6 +99,7 @@ function Lancamentos() {
     | null
   >(null);
   const [saving, setSaving] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -549,14 +551,30 @@ function Lancamentos() {
           onCancel={() => setForm(null)}
         />
       ) : (
-        <p>
+        <p style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
           <button onClick={() => setForm({ mode: "new" })} disabled={accounts.length === 0}>
             + Novo lançamento
           </button>
+          {!printOpen && (
+            <button onClick={() => setPrintOpen(true)} disabled={accounts.length === 0}>
+              📷 Lançar de imagem
+            </button>
+          )}
           {accounts.length === 0 && (
             <span className="muted"> — crie uma conta primeiro em “Contas financeiras”.</span>
           )}
         </p>
+      )}
+      {printOpen && user && (
+        <StatementImageImport
+          ownerId={user.uid}
+          accounts={accounts}
+          categories={categories}
+          costCenters={costCenters}
+          existing={txs ?? []}
+          onChanged={() => void load()}
+          onClose={() => setPrintOpen(false)}
+        />
       )}
 
       <div className="panel">

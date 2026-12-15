@@ -15,7 +15,7 @@ import {
 import { db } from "./firebase";
 import { COLLECTIONS } from "./firestore";
 import { planCommit } from "@/lib/import/commit-plan";
-import { normalizeHeader, type NormalizedRow } from "@/lib/import/engine";
+import { dedupHash, normalizeHeader, type NormalizedRow } from "@/lib/import/engine";
 import type {
   Account,
   Bill,
@@ -26,6 +26,7 @@ import type {
   ColumnMapping,
   ImportBatch,
   Transaction,
+  TransactionType,
 } from "@/types";
 
 /** Firestore writeBatch caps at 500 operations; stay safely under it. */
@@ -510,6 +511,105 @@ export async function revertBillsImport(ownerId: string, batchId: string): Promi
   await finalBatch.commit();
 
   return ids.length;
+}
+
+/** Um lançamento lido de print de extrato, já conferido na tela. */
+export interface StatementLine {
+  date: string;
+  description: string;
+  amount: number;
+  notes?: string;
+}
+
+/** Classificação escolhida para os lançamentos marcados. */
+export interface StatementClassification {
+  type: TransactionType;
+  accountId: string;
+  transferAccountId?: string | null;
+  categoryId?: string | null;
+  costCenterId?: string | null;
+}
+
+/**
+ * Grava lançamentos lidos de prints de extrato como uma importação: todos
+ * levam o mesmo `importBatchId`, então o lote inteiro pode ser desfeito (aqui
+ * ou em Histórico de importações). Taxas automáticas da conta não são
+ * geradas: o extrato já traz as tarifas do banco em linhas próprias.
+ * Até ~400 linhas vai tudo numa gravação só (entra tudo ou nada).
+ */
+export async function commitStatementImport(params: {
+  ownerId: string;
+  sourceName: string;
+  lines: StatementLine[];
+  classification: StatementClassification;
+}): Promise<{ batchId: string; imported: number }> {
+  const { ownerId, sourceName, lines, classification: c } = params;
+  const now = Date.now();
+  const batchRef = doc(collection(db, COLLECTIONS.importBatches));
+  const batchId = batchRef.id;
+  const transfer = c.type === "transfer";
+
+  const writes: { ref: ReturnType<typeof doc>; data: object }[] = lines.map((l) => {
+    const amount = Math.round(Math.abs(l.amount) * 100) / 100;
+    const t: Transaction = {
+      ownerId,
+      date: l.date,
+      amount,
+      type: c.type,
+      description: l.description,
+      notes: l.notes?.trim() || undefined,
+      accountId: c.accountId,
+      categoryId: transfer ? null : (c.categoryId ?? null),
+      costCenterId: c.costCenterId ?? null,
+      contactId: null,
+      transferAccountId: transfer ? (c.transferAccountId ?? null) : null,
+      installment: null,
+      installmentGroupId: null,
+      billId: null,
+      billPaymentId: null,
+      importBatchId: batchId,
+      dedupHash: dedupHash({ date: l.date, amount, description: l.description, account: c.accountId }),
+      createdAt: now,
+    };
+    return { ref: doc(collection(db, COLLECTIONS.transactions)), data: stripUndefined(t) };
+  });
+  const importBatch: ImportBatch = {
+    ownerId,
+    sourceFileName: sourceName,
+    status: "committed",
+    mapping: {},
+    counts: { total: lines.length, imported: lines.length, ignored: 0, rejected: 0 },
+    createdAt: now,
+    committedAt: now,
+    revertedAt: null,
+  };
+  writes.push({ ref: batchRef, data: importBatch });
+  writes.push({
+    ref: doc(collection(db, COLLECTIONS.auditLog)),
+    data: {
+      ownerId,
+      action: "import_commit",
+      importBatchId: batchId,
+      details: {
+        kind: "statement-image",
+        source: sourceName,
+        imported: lines.length,
+        type: c.type,
+        accountId: c.accountId,
+        transferAccountId: transfer ? (c.transferAccountId ?? null) : null,
+        categoryId: transfer ? null : (c.categoryId ?? null),
+        costCenterId: c.costCenterId ?? null,
+      },
+      at: now,
+    },
+  });
+  // O lote e a auditoria vão na última gravação: só existem se tudo entrou.
+  for (let i = 0; i < writes.length; i += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    for (const w of writes.slice(i, i + BATCH_LIMIT)) batch.set(w.ref, w.data);
+    await batch.commit();
+  }
+  return { batchId, imported: lines.length };
 }
 
 /** Firestore rejects `undefined` field values; drop them. */
