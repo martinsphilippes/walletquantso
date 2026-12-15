@@ -153,6 +153,61 @@ Para a Wallet importar sozinha, de tempos em tempos, sem abrir a tela:
    sincronização automática”**. A partir daí o cron busca as novas
    movimentações e cria os lançamentos, sem duplicar.
 
+## Robô do Telegram (relatórios, baixas e lançamentos)
+
+O robô manda todo dia as contas a pagar, os gastos do mês e o resultado por
+centro de custo — e, no **chat privado** de quem vinculou, também **dá baixa
+em títulos** e **lança despesas e receitas** a partir de uma frase.
+
+Configuração (uma vez): crie o robô no **@BotFather**, cadastre na Vercel
+`TELEGRAM_BOT_TOKEN` e `TELEGRAM_WEBHOOK_SECRET` (além de
+`FIREBASE_SERVICE_ACCOUNT` e `CRON_SECRET`, os mesmos do Cora), faça um novo
+deploy e, no app, abra **Configurações › Telegram › Vincular meu Telegram**.
+
+O que escrever no chat:
+
+| Você escreve | O robô prepara |
+| --- | --- |
+| `Rita Chaves pago` | baixa das contas do **centro de custo** Rita Chaves que vencem hoje — os mesmos grupos do `/pagar` |
+| `Fulano pago` | baixa do título com esse nome (descrição, contato ou nº do documento; aceita só o começo do nome e erro de digitação) — marca o que vence hoje, se houver |
+| `Rita Chaves pago ontem` · `Fulano pago 200` | com outra data de pagamento ou valor parcial |
+| `Rita Chaves atrasadas pagas` | baixa das vencidas do centro |
+| `contas a pagar hoje feito` · só `feito` | baixa de todos os títulos que vencem hoje |
+| `contas a pagar 20/12 pago` · `contas atrasadas pagas` | baixa dos títulos de outro vencimento, ou dos atrasados |
+| `Fulano recebido` | baixa de conta a receber |
+| `35,90 almoço nubank` · `/gasto 35,90 almoço` | despesa nova |
+| `recebi 1.200 cliente João` · `/receita 1200 cliente` | receita nova |
+
+Várias linhas numa mensagem (ou separadas por ` / `) viram vários pedidos.
+O nome é procurado primeiro nos **centros de custo** e depois nos títulos.
+Ficam marcados os do dia (o dito na frase ou hoje); sem nenhum nesse dia, os
+do último dia antes dele. No `/pagar <data>`, cada centro de custo ganha um
+botão de baixa próprio.
+
+Como funciona, e por quê:
+
+- **Nada é gravado direto.** Cada pedido vira um resumo com botões (conta,
+  data, categoria, quais títulos). Só o toque em **Confirmar** grava; o resumo
+  vira o comprovante, com **Desfazer**.
+- **Mesmas regras das telas.** A baixa cria o lançamento e registra o
+  pagamento no título; conta com taxa (ex.: Depix) e gastos vinculados
+  (ex.: L-BTC) geram os mesmos lançamentos à parte. Os registros são montados
+  pelas mesmas funções (`src/lib/ledger/records.ts`).
+- **Sem duplicar.** Toque duplo ou reenvio do Telegram não grava duas vezes;
+  título pago pelo app entre o resumo e a confirmação é pulado. Um gasto com o
+  nome de um título em aberto oferece "é a baixa do título" em vez de lançar
+  em dobro.
+- **Aprende.** A conta e a categoria do último lançamento com a mesma
+  descrição já vêm preenchidas.
+- **Quem pode gravar.** Só o chat privado vinculado. Grupo vinculado continua
+  recebendo relatórios, mas não lança nem dá baixa.
+- **Rastro.** Toda gravação e todo desfazer vão para a auditoria (`auditLog`)
+  com `via: "telegram"`.
+
+O robô guarda os resumos em `telegramDrafts` e as classificações aprendidas em
+`telegramMemory`, só pelo servidor (Admin SDK) — as regras do Firestore negam
+o acesso do navegador a essas coleções e **não precisam ser republicadas**.
+
 ## Estrutura principal das pastas
 
 ```

@@ -10,7 +10,9 @@ import { getAdminDb } from "./firebase-admin";
 import { buildPayablesMessages } from "@/lib/reports/payables-telegram";
 import { buildExpensesMessages } from "@/lib/reports/expenses-telegram";
 import { buildCostCenterDetailMessages, buildCostCentersMessages } from "@/lib/reports/costcenters-telegram";
-import { buildDayBillsMessages, HELP_DATES, parseDateArg } from "@/lib/reports/day-telegram";
+import { buildDayBillsMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
+import { dayReportButtons, payablesReportButtons, type Button } from "@/lib/telegram/cards";
+import type { AskField } from "@/lib/telegram/draft";
 import { todayBr } from "@/lib/br/date";
 import type { Account, Bill, Category, Contact, CostCenter, Transaction } from "@/types";
 
@@ -26,6 +28,11 @@ export interface TelegramSettings {
   linkedAt?: number | null;
   lastSentAt?: number | null;
   lastError?: string | null;
+  /**
+   * Pergunta em aberto num resumo ("digite a data"): a próxima mensagem de
+   * texto do chat é a resposta, não um pedido novo.
+   */
+  awaiting?: { draftId: string; field: AskField; at: number } | null;
   updatedAt: number;
 }
 
@@ -48,15 +55,64 @@ async function api<T>(method: string, body: Record<string, unknown>): Promise<T>
   return json.result as T;
 }
 
-/** Envia uma mensagem em HTML. */
-export async function sendMessage(chatId: string, html: string): Promise<void> {
-  await api("sendMessage", {
+const inlineKeyboard = (keyboard: Button[][]) => ({
+  inline_keyboard: keyboard.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))),
+});
+
+/**
+ * Envia uma mensagem em HTML, opcionalmente com botões. Devolve o id da
+ * mensagem (para editar depois, quando o resumo muda).
+ */
+export async function sendMessage(chatId: string, html: string, keyboard?: Button[][]): Promise<number> {
+  const withButtons = !!keyboard && keyboard.length > 0;
+  // Botão só funciona se o Telegram entregar os toques a este servidor.
+  if (withButtons) await ensureWebhook().catch(() => {});
+  const sent = await api<{ message_id: number }>("sendMessage", {
     chat_id: chatId,
     text: html,
     parse_mode: "HTML",
     disable_web_page_preview: true,
+    ...(withButtons ? { reply_markup: inlineKeyboard(keyboard) } : {}),
   });
+  return sent.message_id;
 }
+
+/** Troca o texto e os botões de uma mensagem já enviada (o resumo). */
+export async function editMessage(
+  chatId: string,
+  messageId: number,
+  html: string,
+  keyboard: Button[][] = [],
+): Promise<void> {
+  try {
+    await api("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: html,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      reply_markup: inlineKeyboard(keyboard),
+    });
+  } catch (err) {
+    // Tocar duas vezes no mesmo botão não muda nada: o Telegram recusa a
+    // edição idêntica, e isso não é erro.
+    if (!/not modified/i.test((err as Error).message)) throw err;
+  }
+}
+
+/** Encerra o "carregando" do botão tocado; `text` aparece como aviso. */
+export async function answerCallback(id: string, text?: string, alert = false): Promise<void> {
+  await api("answerCallbackQuery", {
+    callback_query_id: id,
+    ...(text ? { text: text.slice(0, 190), show_alert: alert } : {}),
+  }).catch(() => {});
+}
+
+/**
+ * Chat privado? No Telegram, grupos e canais têm id negativo. Só o chat
+ * privado grava — então só ele recebe botões de baixa nos relatórios.
+ */
+export const isPrivateChat = (chatId: string): boolean => !chatId.startsWith("-");
 
 /** Nome de usuário do robô (para montar o link t.me/...). */
 export async function botUsername(): Promise<string> {
@@ -67,6 +123,8 @@ export async function botUsername(): Promise<string> {
 
 /** Comandos do robô, como aparecem no menu "/" do Telegram. */
 export const BOT_COMMANDS: Array<{ command: string; description: string }> = [
+  { command: "gasto", description: "Lançar despesa: /gasto 35,90 almoço" },
+  { command: "receita", description: "Lançar receita: /receita 1200 cliente" },
   { command: "tudo", description: "Os três relatórios de uma vez" },
   { command: "contas", description: "Contas a pagar em aberto, por conta" },
   { command: "gastos", description: "Gastos do mês por categoria" },
@@ -77,10 +135,31 @@ export const BOT_COMMANDS: Array<{ command: string; description: string }> = [
   { command: "ajuda", description: "Lista de comandos" },
 ];
 
-/** Texto de ajuda (HTML). */
-export function helpText(): string {
+/** Como lançar e dar baixa escrevendo (HTML). */
+export const HELP_WRITE =
+  "<b>Dar baixa em contas a pagar</b> (escreva do seu jeito)\n" +
+  "• <code>Rita Chaves pago</code> — as do centro de custo Rita Chaves que vencem hoje (os grupos do /pagar)\n" +
+  "• <code>Fulano pago</code> — o título com esse nome (o de hoje, se houver)\n" +
+  "• <code>Rita Chaves pago ontem</code> ou <code>Fulano pago 200</code> — com data ou valor parcial\n" +
+  "• <code>Rita Chaves atrasadas pagas</code> — as vencidas do centro\n" +
+  "• <code>contas a pagar hoje feito</code> — todas as que vencem hoje\n" +
+  "• <code>contas a pagar 20/12 pago</code> — as de outra data\n" +
+  "• <code>Fulano recebido</code> — baixa em conta a receber\n" +
+  "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa\n\n" +
+  "<b>Lançar despesa ou receita</b>\n" +
+  "• <code>35,90 almoço nubank</code> — despesa\n" +
+  "• <code>recebi 1.200 cliente João</code> — receita\n\n" +
+  "Antes de gravar, o robô mostra um resumo: você confere, ajusta pelos botões e toca em <b>Confirmar</b>. " +
+  "Depois de gravado ainda dá para <b>Desfazer</b>. Várias linhas numa mensagem viram vários pedidos.";
+
+/**
+ * Texto de ajuda (HTML). `write`: inclui como dar baixa e lançar — só faz
+ * sentido no chat privado, o único que grava.
+ */
+export function helpText(write = true): string {
   return (
-    "<b>Comandos do WalletQuantso</b>\n" +
+    (write ? `${HELP_WRITE}\n\n` : "") +
+    "<b>Consultas</b>\n" +
     BOT_COMMANDS.map((c) => `/${c.command} — ${c.description}`).join("\n") +
     "\n\nTodo dia às 7h chegam /contas, /gastos e /centros automaticamente."
   );
@@ -93,10 +172,44 @@ export async function setWebhook(baseUrl: string): Promise<void> {
   await api("setWebhook", {
     url: `${baseUrl}/api/telegram/webhook`,
     secret_token: secret,
-    allowed_updates: ["message"],
+    allowed_updates: ALLOWED_UPDATES,
     drop_pending_updates: true,
   });
+  webhookChecked = true;
   await ensureCommands(true);
+}
+
+/** Mensagens e toques em botões (callback_query). */
+const ALLOWED_UPDATES = ["message", "callback_query"];
+
+let webhookChecked = false;
+/** Só para testes: volta a conferir o webhook e o menu de comandos. */
+export function resetTelegramState(): void {
+  webhookChecked = false;
+  commandsRegistered = false;
+}
+/**
+ * Vínculos feitos antes de o robô ter botões registraram o webhook só para
+ * mensagens: os toques não chegariam. Confere uma vez por instância e, se
+ * preciso, registra de novo no MESMO endereço, agora com os toques (sem
+ * descartar nada pendente). Também atualiza o menu de comandos.
+ *
+ * Só a produção faz isso: o endereço registrado é o da produção, e um preview
+ * (ou o ambiente local) com outro TELEGRAM_WEBHOOK_SECRET trocaria o segredo
+ * do robô de produção, que passaria a recusar todas as mensagens.
+ */
+export async function ensureWebhook(): Promise<void> {
+  if (webhookChecked) return;
+  const vercelEnv = process.env.VERCEL_ENV;
+  if (vercelEnv && vercelEnv !== "production") return;
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!secret) return;
+  const info = await api<{ url?: string; allowed_updates?: string[] }>("getWebhookInfo", {});
+  if (info.url && !(info.allowed_updates ?? []).includes("callback_query")) {
+    await api("setWebhook", { url: info.url, secret_token: secret, allowed_updates: ALLOWED_UPDATES });
+    await ensureCommands(true).catch(() => {});
+  }
+  webhookChecked = true;
 }
 
 let commandsRegistered = false;
@@ -149,8 +262,12 @@ export async function ownerByChat(chatId: string): Promise<TelegramSettings | nu
   return snap.empty ? null : (snap.docs[0].data() as TelegramSettings);
 }
 
-/** Monta o relatório "contas a pagar por conta" do dono com o Admin SDK. */
-export async function payablesReport(ownerId: string): Promise<string[]> {
+/**
+ * Monta o relatório "contas a pagar por conta" do dono com o Admin SDK.
+ * `buttons`: dar baixa nos que vencem hoje e nos atrasados (vai na última
+ * mensagem do relatório).
+ */
+export async function payablesReport(ownerId: string): Promise<{ messages: string[]; buttons: Button[][] }> {
   const db = getAdminDb();
   const [billsSnap, accountsSnap] = await Promise.all([
     db.collection("bills").where("ownerId", "==", ownerId).get(),
@@ -158,7 +275,8 @@ export async function payablesReport(ownerId: string): Promise<string[]> {
   ]);
   const bills = billsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Bill);
   const accounts = accountsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Account);
-  return buildPayablesMessages(bills, accounts, todayBr());
+  const today = todayBr();
+  return { messages: buildPayablesMessages(bills, accounts, today), buttons: payablesReportButtons(bills, today) };
 }
 
 /** Monta o relatório "gastos do mês por categoria" do dono. */
@@ -214,14 +332,14 @@ export async function sendCostCenterDetail(ownerId: string, query: string): Prom
 export async function sendDayBills(
   ownerId: string,
   kind: "payable" | "receivable",
-  dateText: string,
+  when: string | DateRange,
 ): Promise<number> {
   const s = await getSettings(ownerId);
   if (!s?.chatId) throw new Error("Telegram ainda não vinculado.");
   const today = todayBr();
-  const range = parseDateArg(dateText, today);
+  const range = typeof when === "string" ? parseDateArg(when, today) : when;
   if (!range) {
-    await sendMessage(s.chatId, `Não entendi a data "<b>${dateText.replace(/[<>&]/g, "")}</b>".\n${HELP_DATES}`);
+    await sendMessage(s.chatId, `Não entendi a data "<b>${String(when).replace(/[<>&]/g, "")}</b>".\n${HELP_DATES}`);
     return 1;
   }
   const db = getAdminDb();
@@ -238,7 +356,11 @@ export async function sendDayBills(
   const cats = catSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Category);
   const ccs = ccSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as CostCenter);
   const messages = buildDayBillsMessages(kind, bills, accounts, contacts, cats, ccs, range, today);
-  for (const m of messages) await sendMessage(s.chatId, m);
+  // O botão de baixa vai na última mensagem da lista (só no chat privado).
+  const buttons = isPrivateChat(s.chatId) ? dayReportButtons(kind, bills, range, { categories: cats, costCenters: ccs }) : [];
+  for (let i = 0; i < messages.length; i++) {
+    await sendMessage(s.chatId, messages[i], i === messages.length - 1 ? buttons : undefined);
+  }
   return messages.length;
 }
 
@@ -248,12 +370,18 @@ export type ReportKind = "payables" | "expenses" | "costcenters" | "all";
 export async function sendReports(ownerId: string, kind: ReportKind = "all"): Promise<number> {
   const s = await getSettings(ownerId);
   if (!s?.chatId) throw new Error("Telegram ainda não vinculado.");
-  const messages: string[] = [];
-  if (kind === "payables" || kind === "all") messages.push(...(await payablesReport(ownerId)));
-  if (kind === "expenses" || kind === "all") messages.push(...(await expensesReport(ownerId)));
-  if (kind === "costcenters" || kind === "all") messages.push(...(await costCentersReport(ownerId)));
+  const messages: Array<{ html: string; buttons?: Button[][] }> = [];
+  if (kind === "payables" || kind === "all") {
+    const report = await payablesReport(ownerId);
+    const buttons = isPrivateChat(s.chatId) ? report.buttons : [];
+    report.messages.forEach((html, i) =>
+      messages.push({ html, buttons: i === report.messages.length - 1 ? buttons : undefined }),
+    );
+  }
+  if (kind === "expenses" || kind === "all") for (const html of await expensesReport(ownerId)) messages.push({ html });
+  if (kind === "costcenters" || kind === "all") for (const html of await costCentersReport(ownerId)) messages.push({ html });
   try {
-    for (const m of messages) await sendMessage(s.chatId, m);
+    for (const m of messages) await sendMessage(s.chatId, m.html, m.buttons);
     await saveSettings(ownerId, { lastSentAt: Date.now(), lastError: null });
   } catch (err) {
     await saveSettings(ownerId, { lastError: (err as Error).message });
@@ -272,6 +400,8 @@ export async function runDailyPayables(): Promise<{
   owners: number;
   details: Array<{ ownerId: string; messages?: number; error?: string }>;
 }> {
+  // Antes de mandar botões: o Telegram precisa entregar os toques aqui.
+  await ensureWebhook().catch(() => {});
   const snap = await getAdminDb().collection(COLLECTION).where("enabled", "==", true).get();
   const details: Array<{ ownerId: string; messages?: number; error?: string }> = [];
   for (const doc of snap.docs) {

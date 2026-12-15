@@ -97,7 +97,7 @@ export const HELP_DATES =
   "<code>sexta</code>, ou um intervalo como <code>21/09 a 25/09</code>.";
 
 /** Centro de custo de um título: o dele, ou o herdado da categoria (ou da mãe). */
-function costCenterOfBill(b: Bill, byCat: Map<string, Category>): string | null {
+export function costCenterOfBill(b: Bill, byCat: Map<string, Category>): string | null {
   if (b.costCenterId) return b.costCenterId;
   const cat = b.categoryId ? byCat.get(b.categoryId) : undefined;
   if (!cat) return null;

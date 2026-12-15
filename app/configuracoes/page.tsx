@@ -5,8 +5,9 @@ import { PanelHead } from "@/components/PanelHead";
 //
 // O dono vincula o próprio Telegram ao robô (link t.me com código de uma
 // vez) e passa a receber, todo dia de manhã, as contas a pagar em aberto
-// agrupadas por conta financeira. Tudo passa pelo servidor (/api/telegram),
-// que guarda a vinculação com o Admin SDK.
+// agrupadas por conta financeira — e, no chat privado, a dar baixa em
+// títulos e lançar despesas/receitas escrevendo. Tudo passa pelo servidor
+// (/api/telegram), que guarda a vinculação com o Admin SDK.
 
 import { useCallback, useEffect, useState } from "react";
 import { LoginGate } from "@/components/LoginGate";
@@ -99,6 +100,16 @@ function TelegramPanel() {
         <code>/pagar data</code> e <code>/receber data</code> (ex.: <code>/pagar 25/09</code>,{" "}
         <code>/receber sexta</code>, <code>/pagar 21/09 a 25/09</code>) listam os títulos que vencem naquele
         dia ou período.
+      </p>
+      <p className="muted" style={{ marginTop: 0 }}>
+        <strong>Dar baixa e lançar pelo Telegram:</strong> no chat privado com o robô, escreva do seu jeito —{" "}
+        <code>Rita Chaves pago</code> (um centro de custo, como nos grupos do <code>/pagar</code>),{" "}
+        <code>contas a pagar hoje feito</code>, <code>contas a pagar 20/12 pago</code> ou, para um lançamento
+        novo, <code>35,90 almoço nubank</code>. O
+        robô responde com um <strong>resumo</strong>: você confere, ajusta conta, data e categoria pelos botões e
+        toca em <strong>Confirmar</strong> — nada é gravado antes disso, e depois ainda dá para{" "}
+        <strong>Desfazer</strong>. Os relatórios de contas a pagar chegam com botões de{" "}
+        <strong>Dar baixa</strong> — no <code>/pagar</code>, um por centro de custo. Só quem vinculou, no chat privado, consegue gravar.
       </p>
 
       {!st ? (
