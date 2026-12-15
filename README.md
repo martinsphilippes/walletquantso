@@ -168,8 +168,10 @@ O que escrever no chat:
 
 | Você escreve | O robô prepara |
 | --- | --- |
-| `Rita Chaves pago` | baixa do título em aberto com esse nome (descrição, contato ou nº do documento; aceita só o começo do nome e erro de digitação) |
-| `Rita Chaves pago ontem` · `pago 200` | a mesma baixa com outra data ou valor parcial |
+| `Rita Chaves pago` | baixa das contas do **centro de custo** Rita Chaves que vencem hoje — os mesmos grupos do `/pagar` |
+| `Fulano pago` | baixa do título com esse nome (descrição, contato ou nº do documento; aceita só o começo do nome e erro de digitação) — marca o que vence hoje, se houver |
+| `Rita Chaves pago ontem` · `Fulano pago 200` | com outra data de pagamento ou valor parcial |
+| `Rita Chaves atrasadas pagas` | baixa das vencidas do centro |
 | `contas a pagar hoje feito` · só `feito` | baixa de todos os títulos que vencem hoje |
 | `contas a pagar 20/12 pago` · `contas atrasadas pagas` | baixa dos títulos de outro vencimento, ou dos atrasados |
 | `Fulano recebido` | baixa de conta a receber |
@@ -177,6 +179,10 @@ O que escrever no chat:
 | `recebi 1.200 cliente João` · `/receita 1200 cliente` | receita nova |
 
 Várias linhas numa mensagem (ou separadas por ` / `) viram vários pedidos.
+O nome é procurado primeiro nos **centros de custo** e depois nos títulos.
+Ficam marcados os do dia (o dito na frase ou hoje); sem nenhum nesse dia, os
+do último dia antes dele. No `/pagar <data>`, cada centro de custo ganha um
+botão de baixa próprio.
 
 Como funciona, e por quê:
 

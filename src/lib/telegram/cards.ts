@@ -8,6 +8,7 @@
 import { brl } from "@/lib/br/money";
 import { computeFee, feeAccountFor, linkedChargesFor } from "@/lib/fees/fee";
 import { remaining } from "@/lib/bills/status";
+import { costCenterOfBill } from "@/lib/reports/day-telegram";
 import type { Account, Bill, BillKind, Category, Contact, CostCenter } from "@/types";
 import {
   accountScope,
@@ -70,8 +71,16 @@ export function cb(draftId: string, op: string, arg?: string): string {
 
 export type Callback =
   | { kind: "draft"; draftId: string; op: string; arg: string }
-  /** Botão de um relatório: abre a baixa dos títulos de um vencimento. */
-  | { kind: "open"; billKind: BillKind; range: { start: string; end: string } | "overdue" };
+  /**
+   * Botão de um relatório: abre a baixa dos títulos de um vencimento — de
+   * todos, ou só dos de um centro de custo (`costCenterId`; "" = sem centro).
+   */
+  | {
+      kind: "open";
+      billKind: BillKind;
+      range: { start: string; end: string } | "overdue";
+      costCenterId?: string;
+    };
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -84,16 +93,27 @@ export function parseCallback(data: string): Callback | null {
     const billKind: BillKind = parts[1] === "p" ? "payable" : "receivable";
     if (parts[2] === "late") return { kind: "open", billKind, range: "overdue" };
     if (ISO_RE.test(parts[2] ?? "") && ISO_RE.test(parts[3] ?? "")) {
-      return { kind: "open", billKind, range: { start: parts[2], end: parts[3] } };
+      const range = { start: parts[2], end: parts[3] };
+      if (parts[4] === undefined) return { kind: "open", billKind, range };
+      return { kind: "open", billKind, range, costCenterId: parts[4] === "-" ? "" : parts[4] };
     }
   }
   return null;
 }
 
-/** Botão "dar baixa" de um relatório, para um vencimento ou para os atrasados. */
-export function openCallback(billKind: BillKind, range: { start: string; end: string } | "overdue"): string {
+/**
+ * Botão "dar baixa" de um relatório: um vencimento (todos os títulos, ou só
+ * os de um centro de custo — "" = sem centro) ou os atrasados.
+ */
+export function openCallback(
+  billKind: BillKind,
+  range: { start: string; end: string } | "overdue",
+  costCenterId?: string,
+): string {
   const k = billKind === "payable" ? "p" : "r";
-  return range === "overdue" ? `n:${k}:late` : `n:${k}:${range.start}:${range.end}`;
+  if (range === "overdue") return `n:${k}:late`;
+  const center = costCenterId === undefined ? "" : `:${costCenterId || "-"}`;
+  return `n:${k}:${range.start}:${range.end}${center}`;
 }
 
 /**
@@ -122,17 +142,54 @@ export function payablesReportButtons(bills: Bill[], today: string): Button[][] 
   return rows;
 }
 
-/** Botão no fim de "/pagar <data>" e "/receber <data>". */
+/** Grupos do relatório com botão próprio (os demais ficam no "todos"). */
+const MAX_GROUP_BUTTONS = 8;
+
+/**
+ * Botões no fim de "/pagar <data>" e "/receber <data>". Com títulos de mais
+ * de um centro de custo, um botão por centro — os mesmos grupos e a mesma
+ * ordem do relatório — e um para todos: dar baixa num grupo é um toque.
+ */
 export function dayReportButtons(
   billKind: BillKind,
   bills: Bill[],
   range: { start: string; end: string },
+  groups?: { categories: Category[]; costCenters: CostCenter[] },
 ): Button[][] {
-  const n = bills.filter(
+  const open = bills.filter(
     (b) => b.kind === billKind && remaining(b) > 0 && b.dueDate >= range.start && b.dueDate <= range.end,
-  ).length;
-  if (n === 0) return [];
-  return [[{ text: `✅ Dar baixa nestes ${n} título(s)`, data: openCallback(billKind, range) }]];
+  );
+  if (open.length === 0) return [];
+  const sum = (list: Bill[]) => list.reduce((s, b) => s + remaining(b), 0);
+  if (!groups) return [[{ text: `✅ Dar baixa nestes ${open.length} título(s)`, data: openCallback(billKind, range) }]];
+
+  const byCat = new Map(groups.categories.filter((c) => c.id).map((c) => [c.id!, c]));
+  const names = new Map(groups.costCenters.map((c) => [c.id!, c.name]));
+  const byCenter = new Map<string, Bill[]>();
+  for (const b of open) {
+    const key = costCenterOfBill(b, byCat) ?? "";
+    byCenter.set(key, [...(byCenter.get(key) ?? []), b]);
+  }
+  if (byCenter.size <= 1) {
+    return [[{ text: `✅ Dar baixa nestes ${open.length} título(s) · ${brl(sum(open))}`, data: openCallback(billKind, range) }]];
+  }
+  // Maior subtotal primeiro; "Sem centro de custo" por último (como no relatório).
+  const ordered = [...byCenter.entries()]
+    .map(([key, list]) => ({
+      key,
+      list,
+      total: sum(list),
+      name: key ? (names.get(key) ?? "Centro removido") : "Sem centro de custo",
+    }))
+    .sort((a, b) =>
+      a.key === "" ? 1 : b.key === "" ? -1 : b.total - a.total || a.name.localeCompare(b.name, "pt-BR"),
+    );
+  return [
+    ...ordered.slice(0, MAX_GROUP_BUTTONS).map((g) => [
+      { text: `✅ ${cut(g.name, 26)} (${g.list.length}) · ${brl(g.total)}`, data: openCallback(billKind, range, g.key) },
+    ]),
+    [{ text: `✅ Todos (${open.length}) · ${brl(sum(open))}`, data: openCallback(billKind, range) }],
+  ];
 }
 
 // ── Peças comuns ───────────────────────────────────────────────────────────
@@ -339,7 +396,7 @@ function planLineText(
   if (!l.bill) return "🚫 <i>título excluído</i>";
   const who = !compact && l.bill.contactId ? contactName.get(l.bill.contactId) : null;
   const name =
-    esc(cut(l.bill.description, compact ? 28 : 46)) +
+    esc(cut(l.bill.description, compact ? 28 : 60)) +
     (who && !l.bill.description.includes(who) ? ` <i>(${esc(cut(who, 24))})</i>` : "");
   if (l.state === "paid") return `✔️ <s>${name}</s> — já quitado`;
   const late = l.bill.dueDate < lk.today;
@@ -347,6 +404,18 @@ function planLineText(
   const mark = single ? "•" : l.on ? "✅" : "⬜";
   const where = account ? (compact ? "" : ` · ${esc(cut(account, 20))}`) : " · ⚠️ sem conta";
   return `${mark} ${name} — <b>${brl(l.open)}</b> · ${late ? "🔴 " : ""}vence ${ddmm(l.bill.dueDate)}${where}`;
+}
+
+/**
+ * Quantas palavras do começo todos os nomes repetem ("Motorista …"). Saem
+ * dos botões, que são estreitos: sobra o que diferencia um título do outro.
+ */
+function commonLead(names: string[]): number {
+  const split = names.filter(Boolean).map((n) => n.split(/\s+/));
+  if (split.length < 2) return 0;
+  let k = 0;
+  while (split.every((w) => w.length > k + 1 && w[k] === split[0][k])) k++;
+  return k;
 }
 
 function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bills: Map<string, Bill>): Card {
@@ -358,8 +427,9 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
   const payWord = data.billKind === "payable" ? "Pagamento" : "Recebimento";
 
   const lines: string[] = [settleTitle(data.billKind, !single)];
-  if (!single) lines.push(`<i>${esc(data.title)}</i>`);
+  if (!single || data.group) lines.push(`<i>${esc(data.title)}</i>`);
   if (data.fuzzy) lines.push("<i>Não achei esse nome exato; estes são os mais parecidos.</i>");
+  if (data.note) lines.push(`⚠️ <i>${esc(data.note)}</i>`);
   if (!single) {
     lines.push(`${selected.length} de ${plan.length} marcado(s) · <b>${brl(total)}</b>`);
     if (data.found && data.found > plan.length) {
@@ -425,10 +495,12 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
       ]);
     }
     if (!single) {
+      const lead = commonLead(plan.map((l) => l.bill?.description ?? ""));
       plan.forEach((l, i) => {
         if (!l.bill || l.state === "paid") return;
+        const name = l.bill.description.split(/\s+/).slice(lead).join(" ");
         keyboard.push([
-          { text: `${l.on ? "✅" : "⬜"} ${cut(l.bill.description, 30)} · ${brl(l.open)}`, data: cb(id, "g", String(i)) },
+          { text: `${l.on ? "✅" : "⬜"} ${cut(name, 30)} · ${brl(l.open)}`, data: cb(id, "g", String(i)) },
         ]);
       });
       if (plan.length > 2) {

@@ -29,7 +29,7 @@ export interface SettleItem {
 export interface SettleData {
   kind: "settle";
   billKind: BillKind;
-  /** Como o pedido chegou: "vencem hoje (15/12)", "rita chaves"… */
+  /** Como o pedido chegou: "Rita Chaves · vencem terça, 15/12/2026 (hoje)", "fulano"… */
   title: string;
   items: SettleItem[];
   /** Data do pagamento (ISO) ou "due": cada vencido na data do vencimento. */
@@ -50,6 +50,13 @@ export interface SettleData {
   found?: number;
   /** A busca só achou por aproximação (nome digitado com erro). */
   fuzzy?: boolean;
+  /** Aviso para conferir (ex.: valor digitado que não bate com nada). */
+  note?: string;
+  /**
+   * Pedido de um grupo (centro de custo, vencimento): o cabeçalho — qual
+   * grupo, de que dia — aparece mesmo quando só um título foi achado.
+   */
+  group?: boolean;
 }
 
 /** Despesa ou receita nova. */

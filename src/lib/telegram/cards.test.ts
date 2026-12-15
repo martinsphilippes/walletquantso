@@ -72,6 +72,45 @@ describe("botões dos relatórios", () => {
   });
 });
 
+describe("botões do /pagar por centro de custo", () => {
+  const groups = {
+    costCenters: [
+      { id: fid(50), ownerId: "o", name: "Rita Chaves", createdAt: 0 },
+      { id: fid(51), ownerId: "o", name: "Piaccere Pizzaria", createdAt: 0 },
+    ] as CostCenter[],
+    categories: [category(fid(60), "Motoristas", { costCenterId: fid(51) })],
+  };
+  const range = { start: TODAY, end: TODAY };
+
+  it("um botão por centro (maior primeiro, sem centro por último) e um para todos", () => {
+    const bills = [
+      bill("a", { amount: 100, costCenterId: fid(50) }),
+      bill("b", { amount: 300, categoryId: fid(60) }),
+      bill("c", { amount: 999 }),
+      bill("amanha", { amount: 5, costCenterId: fid(50), dueDate: "2026-12-16" }),
+    ];
+    const rows = dayReportButtons("payable", bills, range, groups);
+    expect(labels(rows)).toEqual([
+      "✅ Piaccere Pizzaria (1) · R$ 300,00",
+      "✅ Rita Chaves (1) · R$ 100,00",
+      "✅ Sem centro de custo (1) · R$ 999,00",
+      "✅ Todos (3) · R$ 1.399,00",
+    ]);
+    expect(rows.flat().map((b) => parseCallback(b.data))).toEqual([
+      { kind: "open", billKind: "payable", range, costCenterId: fid(51) },
+      { kind: "open", billKind: "payable", range, costCenterId: fid(50) },
+      { kind: "open", billKind: "payable", range, costCenterId: "" },
+      { kind: "open", billKind: "payable", range },
+    ]);
+    expect(Math.max(...sizes(rows))).toBeLessThanOrEqual(64);
+  });
+
+  it("um centro só: um botão, com o total", () => {
+    const rows = dayReportButtons("payable", [bill("a", { costCenterId: fid(50) }), bill("b", { costCenterId: fid(50) })], range, groups);
+    expect(labels(rows)).toEqual(["✅ Dar baixa nestes 2 título(s) · R$ 200,00"]);
+  });
+});
+
 describe("resumo do lançamento", () => {
   it("sem conta: a primeira tela é a escolha da conta (arquivada não aparece)", () => {
     const lk = lookups({ accounts: [account(fid(1), "Nubank"), account(fid(2), "Antiga", { archived: true })] });

@@ -147,7 +147,7 @@ beforeEach(() => {
   installTelegram();
   db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "111", enabled: true, linkCode: null, updatedAt: 0 });
   seed("accounts", [account("cora", "Cora"), account("nubank", "Nubank"), account("bradesco", "Bradesco")]);
-  seed("contacts", [{ id: "ct1", ownerId: OWNER, name: "Rita Chaves", kind: "supplier", createdAt: 0 }]);
+  seed("contacts", [{ id: "ct1", ownerId: OWNER, name: "Marta Lima", kind: "supplier", createdAt: 0 }]);
   seed("costCenters", [{ id: "cc1", ownerId: OWNER, name: "Casa", createdAt: 0 }]);
   seed("categories", [
     category("alim", "Alimentação", { costCenterId: "cc1" }),
@@ -165,23 +165,23 @@ describe("segurança do webhook", () => {
 
   it("grupo vinculado não lança nem dá baixa", async () => {
     db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
-    await say("Rita Chaves pago", { id: -500, type: "group", title: "Financeiro" }, 222);
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
+    await say("Marta Lima pago", { id: -500, type: "group", title: "Financeiro" }, 222);
     expect(lastMessage().text).toContain("chat privado");
     expect(db.all("telegramDrafts")).toHaveLength(0);
     expect(getBill("b1").payments).toHaveLength(0);
   });
 
   it("outra pessoa não consegue tocar nos botões do resumo", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
-    await say("Rita Chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
+    await say("Marta Lima pago");
     await tap("Confirmar", 999);
     expect(getBill("b1").payments).toHaveLength(0);
     expect(alerts().at(-1)).toContain("chat privado");
   });
 
   it("chat não vinculado: não grava e explica que falta vincular", async () => {
-    await say("Rita Chaves pago", { id: 777, type: "private", first_name: "Estranho" }, 777);
+    await say("Marta Lima pago", { id: 777, type: "private", first_name: "Estranho" }, 777);
     expect(db.all("telegramDrafts")).toHaveLength(0);
     expect(lastMessage().buttons).toHaveLength(0);
     expect(lastMessage().text).toContain("não está vinculado");
@@ -190,13 +190,13 @@ describe("segurança do webhook", () => {
   it("grupo: o robô não se mete na conversa e os relatórios vão sem botão de baixa", async () => {
     const GROUP = { id: -500, type: "supergroup", title: "Financeiro" };
     db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
 
     await say("bom dia, pessoal", GROUP, 222);
     expect(messages()).toHaveLength(0);
 
     await say("/contas", GROUP, 222);
-    expect(lastMessage().text).toContain("Rita Chaves");
+    expect(lastMessage().text).toContain("Marta Lima");
     expect(messages().every((m) => m.buttons.length === 0)).toBe(true);
 
     await say("/pagar hoje", GROUP, 222);
@@ -212,8 +212,8 @@ describe("segurança do webhook", () => {
   });
 
   it("botão de baixa encaminhado para um grupo não grava", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
+    await say("Marta lima pago");
     const c = card();
     const ok = c.buttons.find((b) => b.text.includes("Confirmar"))!;
     // O mesmo dono, mas tocando de dentro de um grupo vinculado a outro dono.
@@ -226,8 +226,8 @@ describe("segurança do webhook", () => {
   });
 
   it("resumo de um dono não é aceito no chat de outro", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
+    await say("Marta lima pago");
     const c = card();
     const ok = c.buttons.find((b) => b.text.includes("Confirmar"))!;
     db.seed("telegramSettings", "owner2", { ownerId: "owner2", chatId: "222", enabled: true, updatedAt: 0 });
@@ -241,15 +241,15 @@ describe("segurança do webhook", () => {
 });
 
 describe("baixa de um título pelo nome", () => {
-  it("'Rita chaves pago' → resumo → Confirmar grava a baixa e o lançamento", async () => {
+  it("'Marta lima pago' → resumo → Confirmar grava a baixa e o lançamento", async () => {
     seed("bills", [
-      bill("b1", { description: "Rita Chaves — diarista", amount: 350, accountId: "cora", categoryId: "alim", contactId: "ct1" }),
-      bill("b2", { description: "Piaccere Pizzaria", amount: 400, accountId: "cora" }),
+      bill("b1", { description: "Marta Lima — diarista", amount: 350, accountId: "cora", categoryId: "alim", contactId: "ct1" }),
+      bill("b2", { description: "Padaria Central", amount: 400, accountId: "cora" }),
     ]);
-    await say("Rita chaves pago");
+    await say("Marta lima pago");
 
     // Nada gravado até confirmar.
-    expect(card().text).toContain("Rita Chaves — diarista");
+    expect(card().text).toContain("Marta Lima — diarista");
     expect(card().text).toContain("R$ 350,00");
     expect(getBill("b1").payments).toHaveLength(0);
     expect(txs()).toHaveLength(0);
@@ -262,7 +262,7 @@ describe("baixa de um título pelo nome", () => {
     const t = txs();
     expect(t).toHaveLength(1);
     expect(t[0]).toMatchObject({
-      type: "expense", amount: 350, date: TODAY, accountId: "cora", description: "Rita Chaves — diarista",
+      type: "expense", amount: 350, date: TODAY, accountId: "cora", description: "Marta Lima — diarista",
       billId: "b1", billPaymentId: b.payments[0].id, categoryId: "alim", contactId: "ct1", ownerId: OWNER,
     });
     expect(b.payments[0].transactionId).toBe(t[0].id);
@@ -276,8 +276,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("Desfazer devolve o título e apaga o lançamento", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago");
     await tap("Confirmar");
     await tap("Desfazer");
     expect(getBill("b1").payments).toHaveLength(0);
@@ -289,8 +289,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("toque duplo em Confirmar não paga duas vezes", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago");
     const first = card();
     const ok = first.buttons.find((b) => b.text.includes("Confirmar"))!;
     const again = () =>
@@ -303,8 +303,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("título pago pelo app entre o resumo e o Confirmar é pulado", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago");
     db.seed("bills", "b1", { ...getBill("b1"), payments: [{ id: "app", date: TODAY, amount: 350, accountId: "cora" }] });
     await tap("Confirmar");
     expect(getBill("b1").payments).toHaveLength(1);
@@ -313,8 +313,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("data do pagamento na frase e baixa parcial", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago 200 ontem");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago 200 ontem");
     expect(card().text).toContain("Baixa parcial");
     expect(card().text).toContain("R$ 150,00 em aberto");
     await tap("Confirmar");
@@ -326,8 +326,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("parcial pode virar quitação pelo valor pago, e o Desfazer devolve o valor original", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago 300");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago 300");
     await tap("Quitar por");
     expect(card().text).toContain("quita");
     await tap("Confirmar");
@@ -338,8 +338,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("título sem conta: pede a conta antes de gravar", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350 })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350 })]);
+    await say("Marta lima pago");
     expect(card().text).toContain("sem conta");
     await tap("Confirmar");
     expect(getBill("b1").payments).toHaveLength(0);
@@ -352,11 +352,11 @@ describe("baixa de um título pelo nome", () => {
 
   it("várias parcelas com o mesmo nome: marca só a que vence primeiro", async () => {
     seed("bills", [
-      bill("p2", { description: "Rita Chaves 2/3", dueDate: shift(TODAY, 30), accountId: "cora" }),
-      bill("p1", { description: "Rita Chaves 1/3", dueDate: TODAY, accountId: "cora" }),
-      bill("p3", { description: "Rita Chaves 3/3", dueDate: shift(TODAY, 60), accountId: "cora" }),
+      bill("p2", { description: "Marta Lima 2/3", dueDate: shift(TODAY, 30), accountId: "cora" }),
+      bill("p1", { description: "Marta Lima 1/3", dueDate: TODAY, accountId: "cora" }),
+      bill("p3", { description: "Marta Lima 3/3", dueDate: shift(TODAY, 60), accountId: "cora" }),
     ]);
-    await say("Rita chaves pago");
+    await say("Marta lima pago");
     expect(card().text).toContain("1 de 3 marcado(s)");
     await tap("Confirmar");
     expect(getBill("p1").payments).toHaveLength(1);
@@ -367,29 +367,29 @@ describe("baixa de um título pelo nome", () => {
   it("acha o título pelo contato e com erro de digitação", async () => {
     seed("bills", [
       bill("b1", { description: "Faxina dezembro", contactId: "ct1", accountId: "cora" }),
-      bill("b2", { description: "Piaccere Pizzaria", accountId: "cora" }),
+      bill("b2", { description: "Padaria Central", accountId: "cora" }),
     ]);
-    await say("rita pago");
+    await say("marta pago");
     expect(card().text).toContain("Faxina dezembro");
-    await say("piacere pizaria pago");
-    expect(card().text).toContain("Piaccere Pizzaria");
+    await say("padria central pago");
+    expect(card().text).toContain("Padaria Central");
     expect(card().text).toContain("mais parecidos");
   });
 
-  it("duas baixas numa mensagem só: 'Rita chaves pago / Piaccere Pizzaria pago'", async () => {
+  it("duas baixas numa mensagem só: 'Marta lima pago / Padaria Central pago'", async () => {
     seed("bills", [
-      bill("b1", { description: "Rita Chaves", accountId: "cora" }),
-      bill("b2", { description: "Piaccere Pizzaria", accountId: "cora" }),
+      bill("b1", { description: "Marta Lima", accountId: "cora" }),
+      bill("b2", { description: "Padaria Central", accountId: "cora" }),
     ]);
-    await say("Rita chaves pago / Piaccere Pizzaria pago");
+    await say("Marta lima pago / Padaria Central pago");
     const cards = messages().filter((m) => m.buttons.length > 0);
     expect(cards).toHaveLength(2);
-    expect(cards[0].text).toContain("Rita Chaves");
-    expect(cards[1].text).toContain("Piaccere Pizzaria");
+    expect(cards[0].text).toContain("Marta Lima");
+    expect(cards[1].text).toContain("Padaria Central");
   });
 
   it("nome que não existe: avisa e não cria nada", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
     await say("Zezinho pago");
     expect(lastMessage().text).toContain("Não encontrei conta a pagar em aberto");
     expect(db.all("telegramDrafts")).toHaveLength(0);
@@ -404,8 +404,8 @@ describe("baixa de um título pelo nome", () => {
   });
 
   it("Cancelar não grava nada", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
+    await say("Marta lima pago");
     await tap("Cancelar");
     expect(getBill("b1").payments).toHaveLength(0);
     expect(lastMessage().text).toContain("Cancelado");
@@ -413,11 +413,161 @@ describe("baixa de um título pelo nome", () => {
   });
 });
 
+describe("baixa pelo centro de custo (os grupos do /pagar)", () => {
+  // Como na tela do dono: o /pagar agrupa por centro de custo, e as contas
+  // são de motoristas, com a loja no nome. O centro vem do título ou da
+  // categoria (mãe ou filha), igual ao relatório.
+  beforeEach(() => {
+    seed("costCenters", [
+      { id: "rita", ownerId: OWNER, name: "Rita Chaves", createdAt: 0 },
+      { id: "piac", ownerId: OWNER, name: "Piaccere Pizzaria", createdAt: 0 },
+    ]);
+    seed("categories", [
+      category("mot", "Motoristas", { costCenterId: "rita" }),
+      category("mot-d", "Diárias", { parentId: "mot" }),
+    ]);
+    seed("bills", [
+      bill("d1", { description: "Motorista Ana Souza — Qpaozinho — 2 diária(s) + 23 corrida(s)", amount: 234, costCenterId: "rita", accountId: "cora" }),
+      bill("d2", { description: "Motorista Bruno Lima — Qpaozinho — 6 diária(s) + 75 corrida(s)", amount: 762, categoryId: "mot-d", accountId: "cora" }),
+      bill("d3", { description: "Motorista Ana Souza — Pizzaria Piaccere — 3 diária(s) + 17 corrida(s)", amount: 273, costCenterId: "piac", accountId: "cora" }),
+      bill("d4", { description: "Motorista Caio Reis — Pizzaria Piaccere — 1 diária(s) + 5 corrida(s)", amount: 85, costCenterId: "piac", accountId: "cora" }),
+      bill("old", { description: "Motorista Bruno Lima — Qpaozinho — 5 diária(s)", amount: 500, costCenterId: "rita", accountId: "cora", dueDate: shift(TODAY, -10) }),
+      bill("fut", { description: "Motorista Ana Souza — Qpaozinho — 1 diária(s)", amount: 300, costCenterId: "rita", accountId: "cora", dueDate: shift(TODAY, 7) }),
+    ]);
+  });
+  const paid = () => bills().filter((b) => b.payments.length > 0).map((b) => b.id).sort();
+  /** O resumo como o dono lê (sem as marcas de negrito/itálico). */
+  const view = () => card().text.replace(/<[^>]+>/g, "");
+
+  it("'Rita Chaves pago hoje' (a frase da tela): só as do centro que vencem hoje", async () => {
+    await say("Rita Chaves pago hoje");
+    const c = view();
+    expect(c).toContain("Rita Chaves · vencem");
+    expect(c).toContain("2 de 2 marcado(s) · R$ 996,00");
+    expect(c).not.toContain("Pizzaria Piaccere");
+    expect(c).not.toContain("5 diária(s)"); // o atrasado do centro não entra
+    expect(c).not.toContain("1 diária(s)"); // nem o de semana que vem
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d1", "d2"]);
+    expect(txs().map((t) => t.date)).toEqual([TODAY, TODAY]);
+  });
+
+  it("'Piaccere Pizzaria pago': acha o centro (as contas dizem 'Pizzaria Piaccere')", async () => {
+    await say("Piaccere Pizzaria pago");
+    expect(view()).toContain("2 de 2 marcado(s) · R$ 358,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d3", "d4"]);
+  });
+
+  it("o exemplo pedido — 'Rita chaves pago / Piaccere Pizzaria pago': um resumo por centro", async () => {
+    await say("Rita chaves pago / Piaccere Pizzaria pago");
+    const cards = messages().filter((m) => m.buttons.length > 0);
+    expect(cards).toHaveLength(2);
+    expect(cards[0].text).toContain("R$ 996,00");
+    expect(cards[1].text).toContain("R$ 358,00");
+  });
+
+  it("'Rita Chaves e Piaccere pagos': os dois centros num resumo só", async () => {
+    await say("Rita Chaves e Piaccere pagos");
+    expect(view()).toContain("4 de 4 marcado(s) · R$ 1.354,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d1", "d2", "d3", "d4"]);
+  });
+
+  it("botões do resumo sem o 'Motorista' repetido: aparece quem é cada um", async () => {
+    await say("Rita Chaves pago");
+    const names = card().buttons.map((b) => b.text).filter((t) => t.startsWith("✅ ") && !t.includes("Confirmar"));
+    expect(names).toEqual(["✅ Ana Souza — Qpaozinho — 2 diá… · R$ 234,00", "✅ Bruno Lima — Qpaozinho — 6 di… · R$ 762,00"]);
+  });
+
+  it("nada do centro vence hoje: mostra o atrasado mais recente, avisando, com pagamento hoje", async () => {
+    db.store("bills").clear();
+    seed("bills", [
+      bill("a10", { description: "Motorista Ana Souza — Qpaozinho", amount: 100, costCenterId: "rita", accountId: "cora", dueDate: shift(TODAY, -10) }),
+      bill("a3", { description: "Motorista Bruno Lima — Qpaozinho", amount: 200, costCenterId: "rita", accountId: "cora", dueDate: shift(TODAY, -3) }),
+    ]);
+    await say("Rita Chaves pago");
+    expect(view()).toContain("Rita Chaves · vencem");
+    expect(view()).toContain("nada vence hoje");
+    expect(view()).toContain("Bruno Lima — Qpaozinho — R$ 200,00 · 🔴 vence");
+    expect(view()).not.toContain("R$ 100,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["a3"]);
+    expect(txs()[0].date).toBe(TODAY);
+  });
+
+  it("'Rita Chaves pago ontem': as de ontem, com pagamento ontem", async () => {
+    seed("bills", [bill("y", { description: "Motorista Caio Reis — Qpaozinho", amount: 90, costCenterId: "rita", accountId: "cora", dueDate: YESTERDAY })]);
+    await say("Rita Chaves pago ontem");
+    expect(view()).toContain("Rita Chaves · vencem");
+    expect(view()).toContain("Pagamento: ontem");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["y"]);
+    expect(txs()[0].date).toBe(YESTERDAY);
+  });
+
+  it("'Rita Chaves atrasadas pagas': só as vencidas do centro", async () => {
+    await say("Rita Chaves atrasadas pagas");
+    expect(view()).toContain("Rita Chaves · atrasados");
+    expect(view()).toContain("5 diária(s) — R$ 500,00");
+    expect(view()).not.toContain("R$ 234,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["old"]);
+  });
+
+  it("valor na frase: o total do centro marca o grupo; o de um título marca só ele; outro valor avisa", async () => {
+    await say("Rita Chaves pago 996");
+    expect(view()).toContain("2 de 2 marcado(s)");
+    await say("Rita Chaves pago 234");
+    expect(view()).toContain("1 de 2 marcado(s) · R$ 234,00");
+    await say("Rita Chaves pago 100");
+    expect(view()).toContain("não bate com nenhum título");
+    expect(view()).toContain("2 de 2 marcado(s) · R$ 996,00");
+  });
+
+  it("motorista pelo nome: marca a conta de hoje, não a atrasada antiga", async () => {
+    await say("Bruno Lima pago");
+    expect(view()).toContain("1 de 2 marcado(s) · R$ 762,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d2"]);
+  });
+
+  it("o mesmo motorista em duas lojas hoje: marca as duas", async () => {
+    await say("Ana Souza pago");
+    expect(view()).toContain("2 de 3 marcado(s) · R$ 507,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d1", "d3"]);
+  });
+
+  it("/pagar hoje: um botão por centro, e o toque abre só aquele grupo", async () => {
+    await say("/pagar hoje");
+    expect(lastMessage().buttons.map((b) => b.text)).toEqual([
+      "✅ Rita Chaves (2) · R$ 996,00",
+      "✅ Piaccere Pizzaria (2) · R$ 358,00",
+      "✅ Todos (4) · R$ 1.354,00",
+    ]);
+    for (const b of lastMessage().buttons) expect(Buffer.byteLength(b.data)).toBeLessThanOrEqual(64);
+    await tap("Piaccere Pizzaria");
+    expect(view()).toContain("Piaccere Pizzaria · vencem");
+    expect(view()).toContain("2 de 2 marcado(s) · R$ 358,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d3", "d4"]);
+  });
+
+  it("centro sem nada em aberto: avisa e não cria resumo", async () => {
+    db.store("bills").clear();
+    await say("Piaccere Pizzaria pago");
+    expect(lastMessage().text).toContain("Nenhuma conta a pagar em aberto");
+    expect(lastMessage().text).toContain("Piaccere Pizzaria");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
+  });
+});
+
 describe("baixa em lote por vencimento", () => {
   beforeEach(() => {
     seed("bills", [
-      bill("h1", { description: "Rita Chaves", amount: 350, accountId: "cora" }),
-      bill("h2", { description: "Piaccere Pizzaria", amount: 400, accountId: "bradesco" }),
+      bill("h1", { description: "Marta Lima", amount: 350, accountId: "cora" }),
+      bill("h2", { description: "Padaria Central", amount: 400, accountId: "bradesco" }),
       bill("h3", { description: "Aluguel", amount: 2000 }), // sem conta
       bill("am", { description: "Internet", amount: 120, dueDate: shift(TODAY, 1), accountId: "cora" }),
       bill("at", { description: "Energia", amount: 320, dueDate: shift(TODAY, -3), accountId: "cora" }),
@@ -439,7 +589,7 @@ describe("baixa em lote por vencimento", () => {
 
   it("desmarca um, escolhe conta só para o que faltava e confirma", async () => {
     await say("Contas a pagar hoje feito");
-    await tap(/Piaccere/); // desmarca
+    await tap(/Padaria/); // desmarca
     expect(card().text).toContain("2 de 3 marcado(s)");
     await tap("Confirmar");
     expect(alerts().at(-1)).toContain("escolha a conta");
@@ -503,7 +653,7 @@ describe("baixa em lote por vencimento", () => {
     await say("contas a pagar hoje");
     const c = card();
     expect(c.text).toContain("Contas a pagar");
-    expect(c.buttons.map((b) => b.text)).toEqual(["✅ Dar baixa nestes 3 título(s)"]);
+    expect(c.buttons.map((b) => b.text)).toEqual(["✅ Dar baixa nestes 3 título(s) · R$ 2.750,00"]);
     expect(db.all("telegramDrafts")).toHaveLength(0);
     await tap("Dar baixa nestes");
     expect(card().text).toContain("3 de 3 marcado(s)");
@@ -703,9 +853,9 @@ describe("o que não é pedido", () => {
   });
 
   it("os comandos de consulta continuam funcionando", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", accountId: "cora" })]);
+    seed("bills", [bill("b1", { description: "Marta Lima", accountId: "cora" })]);
     await say("/pagar hoje");
-    expect(lastMessage().text).toContain("Rita Chaves");
+    expect(lastMessage().text).toContain("Marta Lima");
     await say("/ajuda");
     expect(lastMessage().text).toContain("/contas");
   });
@@ -720,8 +870,8 @@ describe("quedas e resumos antigos", () => {
   };
 
   it("servidor caiu depois de gravar uma baixa parcial: confirmar de novo não paga outra vez", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 500, accountId: "cora" })]);
-    await say("Rita chaves pago 200");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 500, accountId: "cora" })]);
+    await say("Marta lima pago 200");
     const before = card();
     await tap("Confirmar");
     expect(getBill("b1").payments).toHaveLength(1);
@@ -763,8 +913,8 @@ describe("quedas e resumos antigos", () => {
   });
 
   it("gravação em andamento: outro toque só avisa", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago");
     const d = draft();
     db.seed("telegramDrafts", d.id, { ...d, status: "working", job: "commit", updatedAt: Date.now() });
     await tap("Confirmar");
@@ -773,8 +923,8 @@ describe("quedas e resumos antigos", () => {
   });
 
   it("resumo sem confirmação por mais de um dia expira e não grava", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
-    await say("Rita chaves pago");
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
+    await say("Marta lima pago");
     const d = draft();
     db.seed("telegramDrafts", d.id, { ...d, createdAt: Date.now() - 25 * 60 * MIN });
     await tap("Confirmar");
@@ -804,13 +954,13 @@ describe("quedas e resumos antigos", () => {
   });
 
   it("falha inesperada: a pessoa é avisada em vez de ficar sem resposta", async () => {
-    seed("bills", [bill("b1", { description: "Rita Chaves", amount: 350, accountId: "cora" })]);
+    seed("bills", [bill("b1", { description: "Marta Lima", amount: 350, accountId: "cora" })]);
     const original = db.collection.bind(db);
     db.collection = ((name: string) => {
       if (name === "bills") throw new Error("banco fora do ar");
       return original(name);
     }) as typeof db.collection;
-    await say("Rita chaves pago");
+    await say("Marta lima pago");
     expect(lastMessage().text).toContain("Algo deu errado");
   });
 });

@@ -56,6 +56,7 @@ import {
   settleFromEntry,
   type EntryMemory,
   type OwnerData,
+  settleForRange,
 } from "@/lib/telegram/resolve";
 import type { Account, Bill, BillKind, Category, Contact, CostCenter, Transaction } from "@/types";
 
@@ -325,14 +326,17 @@ export async function handleText(s: TelegramSettings, text: string, forced?: "ex
 
   const ownerId = s.ownerId;
   const needsEntry = parsed.some((p) => p.amount != null);
-  const [accounts, categories, contacts, bills, memory] = await Promise.all([
+  // Baixa pelo nome procura também nos centros de custo (os grupos do /pagar).
+  const needsCenters = parsed.some((p) => p.verb && !p.bulk);
+  const [accounts, categories, costCenters, contacts, bills, memory] = await Promise.all([
     list<Account>("accounts", ownerId),
-    needsEntry ? list<Category>("categories", ownerId) : Promise.resolve([] as Category[]),
+    list<Category>("categories", ownerId),
+    needsCenters ? list<CostCenter>("costCenters", ownerId) : Promise.resolve([] as CostCenter[]),
     list<Contact>("contacts", ownerId),
     list<Bill>("bills", ownerId),
     needsEntry ? loadMemory(ownerId) : Promise.resolve({} as EntryMemory),
   ]);
-  const data: OwnerData = { accounts, categories, contacts, bills, memory };
+  const data: OwnerData = { accounts, categories, costCenters, contacts, bills, memory };
   const billMap = new Map(bills.filter((b) => b.id).map((b) => [b.id!, b]));
 
   const unknown: string[] = [];
@@ -367,26 +371,24 @@ export async function handleText(s: TelegramSettings, text: string, forced?: "ex
 
 // ── Toque em botão ─────────────────────────────────────────────────────────
 
-/** Abre a baixa dos títulos de um vencimento (botão de um relatório). */
+/**
+ * Abre a baixa dos títulos de um vencimento (botão de um relatório) — de
+ * todos, ou só dos de um centro de custo ("" = sem centro).
+ */
 async function openFromReport(
   s: TelegramSettings,
   billKind: BillKind,
   range: { start: string; end: string } | "overdue",
   callbackId: string,
+  costCenterId?: string,
 ): Promise<void> {
-  const today = todayBr();
-  const bills = await list<Bill>("bills", s.ownerId, true);
-  const p: ParsedLine = {
-    raw: "",
-    verb: billKind === "payable" ? "paid" : "received",
-    bulk: { billKind, range },
-    amount: null,
-    date: null,
-    type: null,
-    text: "",
-    textWithAmount: "",
-  };
-  const r = resolveLine(p, { accounts: [], categories: [], contacts: [], bills, memory: {} }, today);
+  const byCenter = costCenterId !== undefined;
+  const [bills, categories, costCenters] = await Promise.all([
+    list<Bill>("bills", s.ownerId, true),
+    byCenter ? list<Category>("categories", s.ownerId) : Promise.resolve([] as Category[]),
+    byCenter ? list<CostCenter>("costCenters", s.ownerId) : Promise.resolve([] as CostCenter[]),
+  ]);
+  const r = settleForRange({ bills, categories, costCenters }, billKind, range, todayBr(), { pick: true, costCenterId });
   if (r.kind !== "settle") {
     await answerCallback(callbackId, "Não há mais título em aberto nesse vencimento.", true);
     return;
@@ -608,7 +610,7 @@ export async function handleCallback(
     return;
   }
   if (parsed.kind === "open") {
-    await openFromReport(s, parsed.billKind, parsed.range, cq.id);
+    await openFromReport(s, parsed.billKind, parsed.range, cq.id, parsed.costCenterId);
     return;
   }
 

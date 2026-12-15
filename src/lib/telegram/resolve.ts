@@ -1,8 +1,8 @@
 // WalletQuantso — da frase ao rascunho (lógica pura, sem I/O).
 //
 // Recebe a frase já decomposta (parse.ts) e os cadastros do dono, e decide:
-//   • é baixa de título?  → procura o(s) título(s) em aberto pelo nome ou
-//     pelo vencimento e monta o rascunho da baixa;
+//   • é baixa de título?  → procura o(s) título(s) em aberto pelo centro de
+//     custo, pelo nome ou pelo vencimento e monta o rascunho da baixa;
 //   • é lançamento novo?  → identifica conta e categoria e monta o rascunho;
 //   • não deu para entender → devolve o motivo, para o robô explicar.
 //
@@ -10,8 +10,9 @@
 
 import { effectiveCostCenterId } from "@/lib/categories/tree";
 import { remaining } from "@/lib/bills/status";
-import { describeRange, type DateRange } from "@/lib/reports/day-telegram";
-import type { Account, Bill, BillKind, Category, Contact } from "@/types";
+import { brl } from "@/lib/br/money";
+import { costCenterOfBill, describeRange, type DateRange } from "@/lib/reports/day-telegram";
+import type { Account, Bill, BillKind, Category, Contact, CostCenter } from "@/types";
 import { MAX_ITEMS, type EntryData, type SettleData } from "./draft";
 import { norm, type ParsedLine } from "./parse";
 
@@ -34,6 +35,7 @@ export type EntryMemory = Record<string, MemoryItem>;
 export interface OwnerData {
   accounts: Account[];
   categories: Category[];
+  costCenters: CostCenter[];
   contacts: Contact[];
   bills: Bill[];
   memory: EntryMemory;
@@ -99,6 +101,30 @@ export interface BillSearch {
   fuzzy: boolean;
 }
 
+/** Palavras que identificam o que foi digitado (sem "de", "conta"…). */
+function queryWords(query: string): string[] {
+  const all = words(query);
+  const useful = all.filter((w) => !QUERY_STOP.has(w));
+  return useful.length > 0 ? useful : all;
+}
+
+const byDue = (a: Bill, b: Bill) =>
+  a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.description.localeCompare(b.description, "pt-BR");
+
+/** Títulos em aberto de um tipo com todas as palavras no nome (exato ou tolerando erro). */
+function billsNamed(bills: Bill[], contacts: Contact[], kind: BillKind, query: string, fuzzy: boolean): Bill[] {
+  const q = queryWords(query);
+  if (q.length === 0) return [];
+  const contactName = new Map(contacts.map((c) => [c.id!, c.name]));
+  return bills
+    .filter((b) => b.kind === kind && !!b.id && remaining(b) > 0)
+    .filter((b) => {
+      const hay = words(`${b.description} ${b.contactId ? (contactName.get(b.contactId) ?? "") : ""} ${b.documentNumber ?? ""}`);
+      return q.every((qw) => hay.some((w) => wordMatches(qw, w, fuzzy)));
+    })
+    .sort(byDue);
+}
+
 /**
  * Títulos EM ABERTO de um tipo cujo nome contém todas as palavras digitadas.
  * Procura na descrição, no contato e no número do documento; cada palavra
@@ -107,27 +133,22 @@ export interface BillSearch {
  * primeiro.
  */
 export function searchBills(bills: Bill[], contacts: Contact[], kind: BillKind, query: string): BillSearch {
-  const all = words(query);
-  const useful = all.filter((w) => !QUERY_STOP.has(w));
-  const q = useful.length > 0 ? useful : all;
-  if (q.length === 0) return { matches: [], fuzzy: false };
-
-  const contactName = new Map(contacts.map((c) => [c.id!, c.name]));
-  const open = bills
-    .filter((b) => b.kind === kind && !!b.id && remaining(b) > 0)
-    .map((b) => ({
-      bill: b,
-      hay: words(`${b.description} ${b.contactId ? (contactName.get(b.contactId) ?? "") : ""} ${b.documentNumber ?? ""}`),
-    }));
-  const run = (fuzzy: boolean) =>
-    open
-      .filter(({ hay }) => q.every((qw) => hay.some((w) => wordMatches(qw, w, fuzzy))))
-      .map(({ bill }) => bill)
-      .sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.description.localeCompare(b.description, "pt-BR")));
-
-  const exact = run(false);
+  const exact = billsNamed(bills, contacts, kind, query, false);
   if (exact.length > 0) return { matches: exact, fuzzy: false };
-  return { matches: run(true), fuzzy: true };
+  return { matches: billsNamed(bills, contacts, kind, query, true), fuzzy: true };
+}
+
+/**
+ * Centros de custo com todas as palavras digitadas no nome (o começo da
+ * palavra basta). Havendo mais de um, fica o de nome igual ao digitado.
+ */
+export function matchCostCenters(costCenters: CostCenter[], query: string, fuzzy = false): CostCenter[] {
+  const q = queryWords(query);
+  if (q.length === 0) return [];
+  const hits = costCenters.filter((c) => c.id && q.every((qw) => words(c.name).some((w) => wordMatches(qw, w, fuzzy))));
+  if (hits.length <= 1) return hits;
+  const exact = hits.filter((c) => memoryKey(c.name) === memoryKey(query));
+  return exact.length > 0 ? exact : hits;
 }
 
 // ── Conta citada na frase ──────────────────────────────────────────────────
@@ -186,34 +207,182 @@ export function matchAccount(text: string, accounts: Account[]): AccountMatch {
   return { accountId: null, rest: text };
 }
 
-// ── Montagem dos rascunhos ─────────────────────────────────────────────────
+// ── Baixa pelo nome ────────────────────────────────────────────────────────
+//
+// "Rita Chaves pago": o nome pode ser de um CENTRO DE CUSTO — os grupos do
+// relatório /pagar, como o dono enxerga as contas do dia — ou de um título
+// (descrição, contato, nº do documento). O centro de custo vem primeiro.
+//
+// Dos títulos achados, ficam marcados os do DIA DE REFERÊNCIA: a data dita
+// na frase ou, sem data, hoje. Sem nenhum nesse dia, os do último dia antes
+// dele (o atrasado mais recente); sem esses, os do próximo vencimento. Assim
+// "Fulano pago" marca a conta de hoje, não uma esquecida de semanas atrás,
+// e a parcela atrasada continua vindo antes das próximas.
 
 /** Vários nomes numa frase só: "Rita Chaves e Piaccere", "Rita, Piaccere". */
 function splitNames(text: string): string[] {
   return text.split(/\s*,\s*|\s+e\s+/i).map((s) => s.trim()).filter(Boolean);
 }
 
-function settleFromMatches(
-  billKind: BillKind,
-  title: string,
-  matches: Bill[],
-  preselect: Set<string>,
-  p: ParsedLine,
-  today: string,
-  fuzzy: boolean,
-): SettleData {
-  const shown = matches.slice(0, MAX_ITEMS);
+/** "Rita Chaves atrasadas pagas": só os vencidos (o resto da frase é o nome). */
+const OVERDUE_WORDS = /(?:^|\s)(?:em\s+atraso|atrasad[oa]s?|vencid[oa]s?)(?=\s|$)/gi;
+
+const sameMoney = (a: number, b: number) => Math.abs(a - b) < 0.005;
+
+/** O dia cujos títulos ficam marcados (ver o comentário acima). */
+function pickDay(bills: Bill[], ref: string): string {
+  const days = [...new Set(bills.map((b) => b.dueDate))].sort();
+  if (days.includes(ref)) return ref;
+  return days.filter((d) => d < ref).pop() ?? days[0];
+}
+
+/** Até MAX_ITEMS candidatos, os marcados primeiro e depois os de vencimento mais perto. */
+function nearest(cands: Bill[], day: string, keep: Bill[]): Bill[] {
+  if (cands.length <= MAX_ITEMS) return [...cands].sort(byDue);
+  const kept = new Set(keep.map((b) => b.id));
+  const dist = (b: Bill) => Math.abs(Date.parse(b.dueDate) - Date.parse(day));
+  return [...cands]
+    .sort((a, b) => Number(kept.has(b.id)) - Number(kept.has(a.id)) || dist(a) - dist(b))
+    .slice(0, MAX_ITEMS)
+    .sort(byDue);
+}
+
+/** Um nome resolvido: o que aparece no resumo e o que já vem marcado. */
+interface Found {
+  /** Como o pedido aparece no resumo. */
+  label: string;
+  shown: Bill[];
+  pre: Bill[];
+  /** Quantos foram achados (pode passar do que cabe no resumo). */
+  total: number;
+  fuzzy: boolean;
+  /** Valor da frase que segue para o resumo (null = só serviu para escolher). */
+  amount: number | null;
+  note?: string;
+  /** Veio de um grupo (centro de custo, vencimento), não do nome de um título. */
+  group?: boolean;
+}
+
+/**
+ * O valor dito na frase escolhe o título com esse valor em aberto, ou o dia
+ * inteiro quando é o total dele. Sem bater com nada: num título só, é baixa
+ * parcial; em vários, não dá para saber a quem se aplica — o dia fica
+ * marcado, com um aviso.
+ */
+function withAmount(cands: Bill[], day: Bill[], amount: number | null): Pick<Found, "pre" | "amount" | "note"> {
+  if (amount == null) return { pre: day, amount: null };
+  const one = day.find((b) => sameMoney(remaining(b), amount)) ?? cands.find((b) => sameMoney(remaining(b), amount));
+  if (one) return { pre: [one], amount: null };
+  if (sameMoney(day.reduce((s, b) => s + remaining(b), 0), amount)) return { pre: day, amount: null };
+  if (day.length === 1) return { pre: day, amount };
+  return { pre: day, amount: null, note: `O valor ${brl(amount)} não bate com nenhum título nem com o total. Confira os marcados.` };
+}
+
+interface Want {
+  billKind: BillKind;
+  /** Dia de referência (a data da frase, ou hoje). */
+  ref: string;
+  today: string;
+  /** Só os vencidos. */
+  overdue: boolean;
+  amount: number | null;
+  fuzzy: boolean;
+}
+
+/** "terça, 15/12/2026 (hoje)" — ou o dia achado, avisando quando não é o de referência. */
+function dayText(day: string, w: Want): string {
+  const text = `vencem ${describeRange({ start: day, end: day }, w.today)}`;
+  if (day === w.ref) return text;
+  return `${text} · nada vence ${w.ref === w.today ? "hoje" : describeRange({ start: w.ref, end: w.ref }, w.today)}`;
+}
+
+/** Os títulos de um centro de custo. null = o nome não é de centro nenhum. */
+function findCostCenter(query: string, data: OwnerData, w: Want): Found | { empty: string } | null {
+  const centers = matchCostCenters(data.costCenters, query, w.fuzzy);
+  if (centers.length === 0) return null;
+  const ids = new Set(centers.map((c) => c.id!));
+  const byCat = new Map(data.categories.filter((c) => c.id).map((c) => [c.id!, c]));
+  const name = centers.map((c) => c.name).join(" + ");
+  const open = data.bills.filter(
+    (b) => b.kind === w.billKind && !!b.id && remaining(b) > 0 && ids.has(costCenterOfBill(b, byCat) ?? ""),
+  );
+  const cands = (w.overdue ? open.filter((b) => b.dueDate < w.today) : open).sort(byDue);
+  if (cands.length === 0) {
+    return { empty: `${w.overdue ? "atrasada " : ""}no centro de custo ${name}` };
+  }
+  // Nome que serve a mais de um centro, ou achado por aproximação: mostra,
+  // mas não marca sozinho.
+  const unsure = centers.length > 1 || w.fuzzy;
+  if (w.overdue) {
+    const shown = cands.slice(0, MAX_ITEMS);
+    return {
+      label: `${name} · atrasados`, shown, pre: unsure ? [] : shown, total: cands.length, fuzzy: w.fuzzy, amount: null, group: true,
+    };
+  }
+  // Como no relatório: só os do dia.
+  const day = pickDay(cands, w.ref);
+  const dayBills = cands.filter((b) => b.dueDate === day);
+  const a = withAmount(dayBills, dayBills, w.amount);
+  const shown = dayBills.slice(0, MAX_ITEMS);
+  return {
+    label: `${name} · ${dayText(day, w)}`,
+    shown,
+    pre: unsure && shown.length > 1 ? [] : a.pre,
+    total: dayBills.length,
+    fuzzy: w.fuzzy,
+    amount: a.amount,
+    note: a.note,
+    group: true,
+  };
+}
+
+/** Os títulos com esse nome. null = nenhum. */
+function findBills(query: string, data: OwnerData, w: Want): Found | null {
+  const all = billsNamed(data.bills, data.contacts, w.billKind, query, w.fuzzy);
+  const cands = w.overdue ? all.filter((b) => b.dueDate < w.today) : all;
+  if (cands.length === 0) return null;
+  // Por aproximação com mais de um candidato: mostra, sem marcar nada sozinho.
+  const unsure = w.fuzzy && cands.length > 1;
+  if (w.overdue) {
+    const shown = cands.slice(0, MAX_ITEMS);
+    return { label: query, shown, pre: unsure ? [] : shown, total: cands.length, fuzzy: w.fuzzy, amount: null };
+  }
+  const day = pickDay(cands, w.ref);
+  const a = withAmount(cands, cands.filter((b) => b.dueDate === day), w.amount);
+  const pre = unsure ? [] : a.pre;
+  return {
+    label: query,
+    shown: nearest(cands, day, pre),
+    pre,
+    total: cands.length,
+    fuzzy: w.fuzzy,
+    amount: a.amount,
+    note: a.note,
+  };
+}
+
+/** Centro de custo primeiro; depois o nome do título. */
+function findName(query: string, data: OwnerData, w: Want): Found | { empty: string } | null {
+  const center = findCostCenter(query, data, w);
+  if (center && !("empty" in center)) return center;
+  return findBills(query, data, w) ?? center;
+}
+
+function settleDraft(f: Found, billKind: BillKind, payDate: string): SettleData {
+  const on = new Set(f.pre.map((b) => b.id));
   return {
     kind: "settle",
     billKind,
-    title,
-    items: shown.map((b) => ({ id: b.id!, on: preselect.has(b.id!) })),
-    payDate: p.date ?? today,
+    title: f.label,
+    items: f.shown.map((b) => ({ id: b.id!, on: on.has(b.id) })),
+    payDate,
     accountId: null,
-    amount: p.amount,
+    amount: f.amount,
     mode: "auto",
-    ...(matches.length > shown.length ? { found: matches.length } : {}),
-    ...(fuzzy ? { fuzzy: true } : {}),
+    ...(f.total > f.shown.length ? { found: f.total } : {}),
+    ...(f.fuzzy ? { fuzzy: true } : {}),
+    ...(f.note ? { note: f.note } : {}),
+    ...(f.group ? { group: true } : {}),
   };
 }
 
@@ -223,75 +392,97 @@ function settleFromMatches(
  */
 function likelyOne(matches: Bill[], amount: number | null): Bill {
   if (amount != null) {
-    const same = matches.find((b) => Math.abs(remaining(b) - amount) < 0.005);
+    const same = matches.find((b) => sameMoney(remaining(b), amount));
     if (same) return same;
   }
   return matches[0];
 }
 
 function resolveSettleByName(p: ParsedLine, data: OwnerData, billKind: BillKind, today: string): Resolution | null {
-  const search = (q: string) => searchBills(data.bills, data.contacts, billKind, q);
+  const strip = (t: string) => t.replace(OVERDUE_WORDS, " ").replace(/\s+/g, " ").trim();
+  const text = strip(p.text);
+  const textWithAmount = strip(p.textWithAmount);
+  const overdue = text !== p.text.trim();
+  const want = (amount: number | null, fuzzy: boolean): Want => ({
+    billKind, ref: p.date ?? today, today, overdue, amount, fuzzy,
+  });
+  const payDate = p.date ?? today;
+  const ok = (f: Found | { empty: string } | null): f is Found => !!f && !("empty" in f);
 
-  // "parcela 3 pago": antes de ler o 3 como valor, procura um título com ele no nome.
-  if (p.amount != null && p.textWithAmount && p.textWithAmount !== p.text) {
-    const withNumber = search(p.textWithAmount);
-    if (!withNumber.fuzzy && withNumber.matches.length > 0) {
-      const noAmount = { ...p, amount: null };
-      return {
-        kind: "settle",
-        data: settleFromMatches(
-          billKind, p.textWithAmount, withNumber.matches,
-          new Set([likelyOne(withNumber.matches, null).id!]), noAmount, today, false,
-        ),
-      };
-    }
+  // "parcela 3 pago": antes de ler o 3 como valor, procura um nome com ele.
+  if (p.amount != null && textWithAmount && textWithAmount !== text) {
+    const f = findName(textWithAmount, data, want(null, false));
+    if (ok(f)) return { kind: "settle", data: settleDraft(f, billKind, payDate) };
   }
-  if (!p.text) return null;
+  if (!text) return null;
 
-  const whole = search(p.text);
-  if (!whole.fuzzy && whole.matches.length > 0) {
-    return {
-      kind: "settle",
-      data: settleFromMatches(
-        billKind, p.text, whole.matches, new Set([likelyOne(whole.matches, p.amount).id!]), p, today, false,
-      ),
-    };
-  }
+  const whole = findName(text, data, want(p.amount, false));
+  if (ok(whole)) return { kind: "settle", data: settleDraft(whole, billKind, payDate) };
 
-  // Vários nomes de uma vez: cada um precisa achar pelo menos um título.
-  const parts = splitNames(p.text);
+  // Vários nomes de uma vez: cada um precisa achar alguma coisa.
+  const parts = splitNames(text);
   if (parts.length > 1) {
-    const found = parts.map((part) => search(part));
-    if (found.every((f) => f.matches.length > 0)) {
-      const seen = new Set<string>();
-      const matches: Bill[] = [];
-      const pre = new Set<string>();
-      for (const f of found) {
-        pre.add(likelyOne(f.matches, null).id!);
-        for (const b of f.matches) {
-          if (seen.has(b.id!)) continue;
-          seen.add(b.id!);
-          matches.push(b);
-        }
-      }
-      matches.sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0));
-      // Valor digitado não se aplica a vários títulos.
-      return {
-        kind: "settle",
-        data: settleFromMatches(
-          billKind, p.text, matches, pre, { ...p, amount: null }, today, found.some((f) => f.fuzzy),
-        ),
+    const found = parts.map((part) => {
+      const f = findName(part, data, want(null, false));
+      return ok(f) ? f : findName(part, data, want(null, true));
+    });
+    if (found.every(ok)) {
+      const all = [...new Map(found.flatMap((f) => f.shown).map((b) => [b.id, b])).values()];
+      const pre = found.flatMap((f) => f.pre);
+      const shown = nearest(all, payDate, pre);
+      const merged: Found = {
+        label: found.map((f) => f.label).join(" + "),
+        shown,
+        pre,
+        total: all.length,
+        fuzzy: found.some((f) => f.fuzzy),
+        // Valor digitado não se aplica a vários nomes.
+        amount: null,
+        group: found.some((f) => f.group),
       };
+      return { kind: "settle", data: settleDraft(merged, billKind, payDate) };
     }
   }
 
-  // Por aproximação (erro de digitação): mostra, mas sem marcar nada sozinho
-  // quando há mais de um candidato.
-  if (whole.matches.length > 0) {
-    const pre = whole.matches.length === 1 ? new Set([whole.matches[0].id!]) : new Set<string>();
-    return { kind: "settle", data: settleFromMatches(billKind, p.text, whole.matches, pre, p, today, true) };
-  }
+  // Por aproximação (nome digitado com erro).
+  const fuzzy = findName(text, data, want(p.amount, true));
+  if (ok(fuzzy)) return { kind: "settle", data: settleDraft(fuzzy, billKind, payDate) };
+  if (whole && "empty" in whole) return { kind: "empty", billKind, label: whole.empty };
   return null;
+}
+
+/**
+ * Baixa dos títulos de um vencimento (ou dos atrasados) — opcionalmente só
+ * os de um centro de custo ("" = sem centro), como num grupo do relatório
+ * /pagar. `pick`: já vêm marcados (pedido com "pago") ou só listados.
+ */
+export function settleForRange(
+  data: Pick<OwnerData, "bills" | "categories" | "costCenters">,
+  billKind: BillKind,
+  range: DateRange | "overdue",
+  today: string,
+  opts: { pick: boolean; costCenterId?: string },
+): Resolution {
+  let open = data.bills.filter((b) => b.kind === billKind && !!b.id && remaining(b) > 0);
+  let center = "";
+  if (opts.costCenterId !== undefined) {
+    const byCat = new Map(data.categories.filter((c) => c.id).map((c) => [c.id!, c]));
+    open = open.filter((b) => (costCenterOfBill(b, byCat) ?? "") === opts.costCenterId);
+    center = opts.costCenterId
+      ? (data.costCenters.find((c) => c.id === opts.costCenterId)?.name ?? "Centro removido")
+      : "Sem centro de custo";
+  }
+  const matches = (
+    range === "overdue"
+      ? open.filter((b) => b.dueDate < today)
+      : open.filter((b) => b.dueDate >= range.start && b.dueDate <= range.end)
+  ).sort(byDue);
+  const when = range === "overdue" ? "atrasados" : `vencem ${describeRange(range, today)}`;
+  const label = center ? `${center} · ${when}` : when;
+  if (matches.length === 0) return { kind: "empty", billKind, label };
+  const shown = matches.slice(0, MAX_ITEMS);
+  const f: Found = { label, shown, pre: opts.pick ? shown : [], total: matches.length, fuzzy: false, amount: null, group: true };
+  return { kind: "settle", data: settleDraft(f, billKind, today) };
 }
 
 function resolveEntry(p: ParsedLine, data: OwnerData, today: string): Resolution {
@@ -358,19 +549,8 @@ export function resolveLine(p: ParsedLine, data: OwnerData, today: string): Reso
   if (p.bulk) {
     const { billKind, range } = p.bulk;
     if (range !== "overdue" && !p.verb) return { kind: "list", billKind, range };
-    const open = data.bills.filter((b) => b.kind === billKind && !!b.id && remaining(b) > 0);
-    const matches = (range === "overdue"
-      ? open.filter((b) => b.dueDate < today)
-      : open.filter((b) => b.dueDate >= range.start && b.dueDate <= range.end)
-    ).sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.description.localeCompare(b.description, "pt-BR")));
-    const label = range === "overdue" ? "atrasados" : `vencem ${describeRange(range, today)}`;
-    if (matches.length === 0) return { kind: "empty", billKind, label };
     // Com verbo ("…pago") tudo vem marcado; só perguntando, nada marcado.
-    const pre = p.verb ? new Set(matches.map((b) => b.id!)) : new Set<string>();
-    return {
-      kind: "settle",
-      data: settleFromMatches(billKind, label, matches, pre, { ...p, amount: null, date: null }, today, false),
-    };
+    return settleForRange(data, billKind, range, today, { pick: !!p.verb });
   }
 
   // ── Baixa pelo nome ──────────────────────────────────────────────────────

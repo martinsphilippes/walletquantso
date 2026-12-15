@@ -2,9 +2,12 @@
 
 import { describe, expect, it } from "vitest";
 import { parseLine } from "./parse";
-import { buildMemory, matchAccount, memoryKey, rememberEntry, resolveLine, searchBills, type OwnerData } from "./resolve";
+import {
+  buildMemory, matchAccount, matchCostCenters, memoryKey, rememberEntry, resolveLine, searchBills, settleForRange,
+  type OwnerData,
+} from "./resolve";
 import type { EntryData } from "./draft";
-import type { Account, Bill, Category, Contact } from "@/types";
+import type { Account, Bill, Category, Contact, CostCenter } from "@/types";
 
 const TODAY = "2026-12-15";
 
@@ -17,13 +20,13 @@ const account = (id: string, name: string, extra: Partial<Account> = {}): Accoun
 const category = (id: string, name: string, extra: Partial<Category> = {}): Category => ({
   ownerId: "o", name, kind: "expense", parentId: null, createdAt: 0, ...extra, id,
 });
-const contacts: Contact[] = [{ id: "ct1", ownerId: "o", name: "Rita Chaves", kind: "supplier", createdAt: 0 } as Contact];
+const contacts: Contact[] = [{ id: "ct1", ownerId: "o", name: "Marta Lima", kind: "supplier", createdAt: 0 } as Contact];
 
 const ids = (list: Bill[]) => list.map((b) => b.id);
 
 describe("searchBills", () => {
   const bills = [
-    bill("rita", { description: "Diarista", contactId: "ct1", dueDate: "2026-12-20" }),
+    bill("marta", { description: "Diarista", contactId: "ct1", dueDate: "2026-12-20" }),
     bill("pizza", { description: "Piaccere Pizzaria", dueDate: "2026-12-10" }),
     bill("pizza2", { description: "Piaccere Pizzaria", dueDate: "2026-11-10" }),
     bill("paga", { description: "Piaccere Pizzaria", dueDate: "2026-10-10", payments: [{ id: "p", date: TODAY, amount: 100 }] }),
@@ -44,13 +47,13 @@ describe("searchBills", () => {
   });
 
   it("acha pelo contato e pelo número do documento", () => {
-    expect(ids(searchBills(bills, contacts, "payable", "rita chaves").matches)).toEqual(["rita"]);
+    expect(ids(searchBills(bills, contacts, "payable", "marta lima").matches)).toEqual(["marta"]);
     expect(ids(searchBills(bills, contacts, "payable", "4471").matches)).toEqual(["nf"]);
   });
 
   it("todas as palavras precisam casar; palavras vazias ('conta da') não contam", () => {
-    expect(searchBills(bills, contacts, "payable", "rita pizzaria").matches).toHaveLength(0);
-    expect(ids(searchBills(bills, contacts, "payable", "conta da rita").matches)).toEqual(["rita"]);
+    expect(searchBills(bills, contacts, "payable", "marta pizzaria").matches).toHaveLength(0);
+    expect(ids(searchBills(bills, contacts, "payable", "conta da marta").matches)).toEqual(["marta"]);
   });
 
   it("erro de digitação só entra quando não há resultado exato — e fica marcado", () => {
@@ -101,6 +104,7 @@ describe("resolveLine", () => {
   const data = (extra: Partial<OwnerData> = {}): OwnerData => ({
     accounts: [account("nu", "Nubank")],
     categories: [category("alim", "Alimentação"), category("merc", "Mercado")],
+    costCenters: [],
     contacts,
     bills: [],
     memory: {},
@@ -127,8 +131,8 @@ describe("resolveLine", () => {
   });
 
   it("vários nomes numa frase: um título de cada", () => {
-    const bills = [bill("r", { description: "Rita Chaves" }), bill("z", { description: "Piaccere Pizzaria" }), bill("o", { description: "Outro" })];
-    const r = run("rita chaves e piaccere pagos", data({ bills }));
+    const bills = [bill("r", { description: "Marta Lima" }), bill("z", { description: "Piaccere Pizzaria" }), bill("o", { description: "Outro" })];
+    const r = run("marta lima e piaccere pagos", data({ bills }));
     expect(r.kind === "settle" && r.data.items.map((i) => i.id).sort()).toEqual(["r", "z"]);
     expect(r.kind === "settle" && r.data.items.every((i) => i.on)).toBe(true);
   });
@@ -231,5 +235,79 @@ describe("memória de classificações", () => {
     expect(next.novo).toEqual({ t: "expense", c: "alim", k: null, a: "nu", at: 3 });
     // Não muda o objeto recebido.
     expect(Object.keys(base)).toEqual(["a", "b"]);
+  });
+});
+
+describe("centro de custo (os grupos do /pagar)", () => {
+  const centers: CostCenter[] = [
+    { id: "rita", ownerId: "o", name: "Rita Chaves", createdAt: 0 },
+    { id: "piac", ownerId: "o", name: "Piaccere Pizzaria", createdAt: 0 },
+    { id: "pc", ownerId: "o", name: "Piaccere Centro", createdAt: 0 },
+  ];
+  const ids = (list: Array<{ id?: string }>) => list.map((c) => c.id);
+
+  it("acha pelo começo da palavra, sem acento nem maiúscula; nome igual desempata", () => {
+    expect(ids(matchCostCenters(centers, "rita"))).toEqual(["rita"]);
+    expect(ids(matchCostCenters(centers, "RITA CHAVES"))).toEqual(["rita"]);
+    expect(ids(matchCostCenters(centers, "piaccere"))).toEqual(["piac", "pc"]);
+    expect(ids(matchCostCenters(centers, "piaccere pizzaria"))).toEqual(["piac"]);
+  });
+
+  it("erro de digitação só na busca aproximada", () => {
+    expect(matchCostCenters(centers, "rita chavez")).toEqual([]);
+    expect(ids(matchCostCenters(centers, "rita chavez", true))).toEqual(["rita"]);
+  });
+
+  const data = (bills: Bill[]): OwnerData => ({
+    accounts: [], contacts: [], memory: {}, bills, costCenters: centers,
+    categories: [category("mot", "Motoristas", { costCenterId: "rita" }), category("mot-d", "Diárias", { parentId: "mot" })],
+  });
+  const run = (text: string, bills: Bill[]) => resolveLine(parseLine(text, TODAY), data(bills), TODAY);
+
+  it("o centro vem do título ou da categoria (inclusive da mãe), como no relatório", () => {
+    const bills = [
+      bill("direto", { costCenterId: "rita" }),
+      bill("cat", { categoryId: "mot-d" }),
+      bill("outro", { costCenterId: "piac" }),
+      bill("semcentro", {}),
+    ];
+    const r = run("rita chaves pago", bills);
+    expect(r.kind === "settle" && r.data.items).toEqual([{ id: "cat", on: true }, { id: "direto", on: true }]);
+    expect(r.kind === "settle" && r.data.group).toBe(true);
+  });
+
+  it("nome que serve a dois centros: mostra os dois grupos sem marcar nada", () => {
+    const r = run("piaccere pago", [bill("a", { costCenterId: "piac" }), bill("b", { costCenterId: "pc" })]);
+    expect(r.kind === "settle" && r.data.items.map((i) => i.on)).toEqual([false, false]);
+  });
+
+  it("o centro vem antes do nome do título", () => {
+    // A conta "Rita Chaves salário" é de outro centro: quem manda é o grupo.
+    const r = run("rita chaves pago", [bill("sal", { description: "Rita Chaves salário", costCenterId: "piac" }), bill("g", { costCenterId: "rita" })]);
+    expect(r.kind === "settle" && r.data.items).toEqual([{ id: "g", on: true }]);
+  });
+
+  it("centro sem conta em aberto, mas título com esse nome: vale o título", () => {
+    const r = run("rita chaves pago", [bill("sal", { description: "Rita Chaves salário", costCenterId: "piac" })]);
+    expect(r.kind === "settle" && r.data.items).toEqual([{ id: "sal", on: true }]);
+  });
+
+  it("'atrasadas' em qualquer lugar da frase: só os vencidos do centro", () => {
+    const bills = [bill("velho", { costCenterId: "rita", dueDate: "2026-12-01" }), bill("hoje", { costCenterId: "rita" })];
+    for (const text of ["rita chaves atrasadas pagas", "contas atrasadas rita chaves pagas", "atrasadas do rita chaves pagas"]) {
+      const r = run(text, bills);
+      expect(r.kind === "settle" && r.data.items).toEqual([{ id: "velho", on: true }]);
+    }
+  });
+
+  it("settleForRange: um centro só, ou só os sem centro", () => {
+    const bills = [bill("a", { costCenterId: "rita" }), bill("b", { costCenterId: "piac" }), bill("c", {})];
+    const one = settleForRange(data(bills), "payable", { start: TODAY, end: TODAY }, TODAY, { pick: true, costCenterId: "piac" });
+    expect(one.kind === "settle" && one.data.items).toEqual([{ id: "b", on: true }]);
+    expect(one.kind === "settle" && one.data.title).toContain("Piaccere Pizzaria · vencem");
+    const none = settleForRange(data(bills), "payable", { start: TODAY, end: TODAY }, TODAY, { pick: true, costCenterId: "" });
+    expect(none.kind === "settle" && none.data.items).toEqual([{ id: "c", on: true }]);
+    const empty = settleForRange(data([]), "payable", "overdue", TODAY, { pick: true, costCenterId: "rita" });
+    expect(empty.kind).toBe("empty");
   });
 });

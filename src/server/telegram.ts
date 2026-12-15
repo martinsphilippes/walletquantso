@@ -138,11 +138,14 @@ export const BOT_COMMANDS: Array<{ command: string; description: string }> = [
 /** Como lançar e dar baixa escrevendo (HTML). */
 export const HELP_WRITE =
   "<b>Dar baixa em contas a pagar</b> (escreva do seu jeito)\n" +
-  "• <code>Rita Chaves pago</code> — baixa no título com esse nome\n" +
-  "• <code>Rita Chaves pago ontem</code> ou <code>pago 200</code> — com data ou valor parcial\n" +
-  "• <code>contas a pagar hoje feito</code> — todos os que vencem hoje\n" +
-  "• <code>contas a pagar 20/12 pago</code> — os de outra data\n" +
-  "• <code>Fulano recebido</code> — baixa em conta a receber\n\n" +
+  "• <code>Rita Chaves pago</code> — as do centro de custo Rita Chaves que vencem hoje (os grupos do /pagar)\n" +
+  "• <code>Fulano pago</code> — o título com esse nome (o de hoje, se houver)\n" +
+  "• <code>Rita Chaves pago ontem</code> ou <code>Fulano pago 200</code> — com data ou valor parcial\n" +
+  "• <code>Rita Chaves atrasadas pagas</code> — as vencidas do centro\n" +
+  "• <code>contas a pagar hoje feito</code> — todas as que vencem hoje\n" +
+  "• <code>contas a pagar 20/12 pago</code> — as de outra data\n" +
+  "• <code>Fulano recebido</code> — baixa em conta a receber\n" +
+  "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa\n\n" +
   "<b>Lançar despesa ou receita</b>\n" +
   "• <code>35,90 almoço nubank</code> — despesa\n" +
   "• <code>recebi 1.200 cliente João</code> — receita\n\n" +
@@ -348,7 +351,7 @@ export async function sendDayBills(
   const ccs = ccSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as CostCenter);
   const messages = buildDayBillsMessages(kind, bills, accounts, contacts, cats, ccs, range, today);
   // O botão de baixa vai na última mensagem da lista (só no chat privado).
-  const buttons = isPrivateChat(s.chatId) ? dayReportButtons(kind, bills, range) : [];
+  const buttons = isPrivateChat(s.chatId) ? dayReportButtons(kind, bills, range, { categories: cats, costCenters: ccs }) : [];
   for (let i = 0; i < messages.length; i++) {
     await sendMessage(s.chatId, messages[i], i === messages.length - 1 ? buttons : undefined);
   }
