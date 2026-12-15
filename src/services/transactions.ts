@@ -7,8 +7,13 @@
 import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "./firebase";
 import { COLLECTIONS, appendAudit } from "./firestore";
-import { dedupHash } from "@/lib/import/engine";
 import { computeFee, feeApplies, learnedPercent, linkedChargesFor, mainAmount } from "@/lib/fees/fee";
+import {
+  buildBillPaymentTransaction,
+  buildFeeRecord,
+  buildLinkedFeeRecord,
+  buildManualRecord,
+} from "@/lib/ledger/records";
 import { setRidesBillState } from "./drivers";
 import { liveList } from "./live-store";
 import type { Account, Bill, BillPayment, Transaction, TransactionType } from "@/types";
@@ -95,39 +100,6 @@ async function loadAccount(id: string): Promise<Account | null> {
   return snap.exists() ? ({ id: snap.id, ...(snap.data() as object) } as Account) : null;
 }
 
-/** Lançamento de despesa da taxa, ligado ao lançamento que a originou. */
-function buildFeeRecord(
-  ownerId: string,
-  account: Account,
-  amount: number,
-  date: string,
-  description: string,
-  mainId: string,
-): Transaction {
-  const desc = `Taxa ${account.name}${description ? ` — ${description}` : ""}`;
-  return {
-    ownerId,
-    date,
-    amount: round2(Math.abs(amount)),
-    type: "expense",
-    description: desc,
-    accountId: account.id!,
-    categoryId: account.fee?.categoryId ?? null,
-    transferAccountId: null,
-    costCenterId: account.fee?.costCenterId ?? null,
-    contactId: null,
-    installment: null,
-    installmentGroupId: null,
-    importBatchId: null,
-    billId: null,
-    billPaymentId: null,
-    feeOfId: mainId,
-    notes: `Taxa da conta ${account.name}`,
-    dedupHash: dedupHash({ date, amount, description: desc, account: account.id! }),
-    createdAt: Date.now(),
-  };
-}
-
 /** Grava o percentual aprendido na conta (quando o usuário corrigiu a taxa). */
 async function learnFee(account: Account, gross: number, fee: number): Promise<void> {
   if (!account.fee) return;
@@ -163,29 +135,8 @@ async function createLinkedFees(
   const charges = linkedChargesFor(type, accountId, transferAccountId, gross, accounts);
   const ids: string[] = [];
   for (const ch of charges) {
-    if (!ch.targetAccount) continue;
-    const desc = `Taxa ${ch.targetAccount.name} (${ch.sourceAccount.name})${description ? ` — ${description}` : ""}`;
-    const rec: Transaction = {
-      ownerId,
-      date,
-      amount: Math.round(ch.amount * 10000) / 10000,
-      type: "expense",
-      description: desc,
-      accountId: ch.targetAccount.id!,
-      categoryId: ch.rule.categoryId ?? null,
-      transferAccountId: null,
-      costCenterId: ch.rule.costCenterId ?? null,
-      contactId: null,
-      installment: null,
-      installmentGroupId: null,
-      importBatchId: null,
-      billId: null,
-      billPaymentId: null,
-      feeOfId: mainId,
-      notes: `Regra da conta ${ch.sourceAccount.name}: gasto em ${ch.targetAccount.name}`,
-      dedupHash: dedupHash({ date, amount: ch.amount, description: desc, account: ch.targetAccount.id! }),
-      createdAt: Date.now(),
-    };
+    const rec = buildLinkedFeeRecord(ownerId, mainId, ch, date, description);
+    if (!rec) continue;
     ids.push((await addDoc(collection(db, COLLECTIONS.transactions), rec)).id);
   }
   return ids;
@@ -227,79 +178,9 @@ async function applyFee(
   };
 }
 
-function buildRecord(ownerId: string, input: TransactionInput, createdAt: number): Transaction {
-  const record: Transaction = {
-    ownerId,
-    date: input.date,
-    amount: Math.abs(input.amount),
-    type: input.type,
-    description: input.description,
-    accountId: input.accountId,
-    categoryId: input.categoryId ?? null,
-    transferAccountId: input.type === "transfer" ? (input.transferAccountId ?? null) : null,
-    costCenterId: input.costCenterId ?? null,
-    contactId: input.contactId ?? null,
-    installment: null,
-    installmentGroupId: null,
-    importBatchId: null,
-    billId: null,
-    billPaymentId: null,
-    dedupHash: dedupHash({
-      date: input.date,
-      amount: input.amount,
-      description: input.description,
-      account: input.accountId,
-    }),
-    createdAt,
-  };
-  if (input.notes && input.notes.trim()) record.notes = input.notes.trim();
-  return record;
-}
-
-/**
- * Build the ledger transaction that materializes a bill settlement (baixa), so
- * it shows up in Lançamentos and affects account balances. `payable`
- * settlements are expenses; `receivable` settlements are income. When no account
- * can be resolved (e.g. imported títulos with no account), the entry is still
- * created with an empty account so it appears in Lançamentos — the user can
- * assign the account later, and balance math safely ignores account-less entries.
- */
-export function buildBillPaymentTransaction(
-  bill: Bill,
-  payment: BillPayment,
-  extra?: { externalId?: string | null; reconciled?: boolean },
-): Transaction {
-  const accountId = payment.accountId ?? bill.accountId ?? "";
-  const type: TransactionType = bill.kind === "receivable" ? "income" : "expense";
-  const record: Transaction = {
-    ownerId: bill.ownerId,
-    date: payment.date,
-    amount: Math.abs(payment.amount),
-    type,
-    description: bill.description,
-    accountId,
-    categoryId: bill.categoryId ?? null,
-    transferAccountId: null,
-    costCenterId: bill.costCenterId ?? null,
-    contactId: bill.contactId ?? null,
-    installment: null,
-    installmentGroupId: null,
-    importBatchId: null,
-    billId: bill.id ?? null,
-    billPaymentId: payment.id,
-    notes: bill.kind === "receivable" ? "Baixa de conta a receber" : "Baixa de conta a pagar",
-    externalId: extra?.externalId ?? null,
-    dedupHash: dedupHash({
-      date: payment.date,
-      amount: payment.amount,
-      description: bill.description,
-      account: accountId,
-    }),
-    createdAt: Date.now(),
-  };
-  if (extra?.reconciled) record.reconciled = true;
-  return record;
-}
+// A baixa de título vira lançamento com o mesmo formato no navegador e no
+// servidor (robô do Telegram): a montagem mora em lib/ledger/records.
+export { buildBillPaymentTransaction };
 
 /** Create a manual transaction. Returns its id. */
 export async function createTransaction(
@@ -307,7 +188,7 @@ export async function createTransaction(
   input: TransactionInput,
 ): Promise<string> {
   const now = Date.now();
-  const ref = await addDoc(collection(db, COLLECTIONS.transactions), buildRecord(ownerId, input, now));
+  const ref = await addDoc(collection(db, COLLECTIONS.transactions), buildManualRecord(ownerId, input, now));
   if (input.fee && input.fee.amount > 0) {
     try {
       const patch = await applyFee(ownerId, ref.id, input, null);
@@ -343,7 +224,7 @@ export async function updateTransaction(
   input: TransactionInput,
 ): Promise<void> {
   const now = Date.now();
-  const record = buildRecord(ownerId, input, now);
+  const record = buildManualRecord(ownerId, input, now);
   // Keep the original createdAt; only content fields change.
   const { createdAt: _omit, ...patch } = record;
   void _omit;

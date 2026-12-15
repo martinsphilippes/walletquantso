@@ -367,7 +367,10 @@ export interface AuditEntry {
     | "import_revert"
     | "manual_create"
     | "manual_update"
-    | "manual_delete";
+    | "manual_delete"
+    // Baixa de título feita (ou desfeita) pelo robô do Telegram.
+    | "bill_payment"
+    | "bill_payment_undo";
   importBatchId?: string | null;
   details: Record<string, unknown>;
   at: number;

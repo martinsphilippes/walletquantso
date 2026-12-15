@@ -4,6 +4,7 @@
 
 import { NextResponse } from "next/server";
 import { runDailyPayables } from "@/server/telegram";
+import { cleanupDrafts } from "@/server/telegram-bot";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,7 +22,9 @@ async function handle(req: Request) {
   }
   try {
     const outcome = await runDailyPayables();
-    return NextResponse.json({ ok: true, ...outcome });
+    // Resumos antigos do robô (confirmados ou não) não precisam ficar guardados.
+    const draftsRemoved = await cleanupDrafts().catch(() => 0);
+    return NextResponse.json({ ok: true, ...outcome, draftsRemoved });
   } catch (err) {
     return NextResponse.json({ ok: false, error: (err as Error).message }, { status: 500 });
   }
