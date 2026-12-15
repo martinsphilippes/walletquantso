@@ -102,14 +102,17 @@ function TelegramPanel() {
         dia ou período.
       </p>
       <p className="muted" style={{ marginTop: 0 }}>
-        <strong>Dar baixa e lançar pelo Telegram:</strong> no chat privado com o robô, escreva do seu jeito —{" "}
-        <code>Rita Chaves pago</code> (um centro de custo, como nos grupos do <code>/pagar</code>),{" "}
-        <code>contas a pagar hoje feito</code>, <code>contas a pagar 20/12 pago</code> ou, para um lançamento
-        novo, <code>35,90 almoço nubank</code>. O
+        <strong>Dar baixa e lançar pelo Telegram:</strong> no chat privado com o robô, escreva do seu jeito — o
+        nome de um centro de custo e <code>pago</code> (as contas dele que vencem hoje, como nos grupos do{" "}
+        <code>/pagar</code>), <code>contas a pagar hoje feito</code>, <code>contas a pagar 20/12 pago</code> ou,
+        para um lançamento novo, <code>35,90 almoço nubank</code>. O
         robô responde com um <strong>resumo</strong>: você confere, ajusta conta, data e categoria pelos botões e
         toca em <strong>Confirmar</strong> — nada é gravado antes disso, e depois ainda dá para{" "}
         <strong>Desfazer</strong>. Os relatórios de contas a pagar chegam com botões de{" "}
-        <strong>Dar baixa</strong> — no <code>/pagar</code>, um por centro de custo. Só quem vinculou, no chat privado, consegue gravar.
+        <strong>Dar baixa</strong> — no <code>/pagar</code>, um por centro de custo. Embaixo do campo de texto
+        ficam botões fixos (<em>A pagar hoje</em>, <em>A pagar amanhã</em>, <em>Resumo do dia</em> e{" "}
+        <em>Ajuda</em>), e o <code>/ajuda</code> mostra exemplos com os seus próprios centros de custo. Só quem
+        vinculou, no chat privado, consegue gravar.
       </p>
 
       {!st ? (

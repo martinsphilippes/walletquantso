@@ -38,7 +38,15 @@ interface Sent {
     chat_id?: string;
     message_id?: number;
     text?: string;
-    reply_markup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+    reply_markup?: {
+      inline_keyboard?: Array<Array<{ text: string; callback_data: string }>>;
+      // Botões fixos (embaixo do campo de texto).
+      keyboard?: Array<Array<{ text: string }>>;
+      is_persistent?: boolean;
+      resize_keyboard?: boolean;
+      input_field_placeholder?: string;
+      remove_keyboard?: boolean;
+    };
     callback_query_id?: string;
     show_alert?: boolean;
     allowed_updates?: string[];
@@ -855,12 +863,16 @@ describe("despesa e receita novas", () => {
 });
 
 describe("o que não é pedido", () => {
-  it("conversa solta recebe a ajuda, sem ler cadastro nenhum", async () => {
+  it("conversa solta recebe a ajuda, lendo só o vínculo e os centros de custo", async () => {
     const before = db.reads;
     await say("oi, tudo bem?");
     expect(lastMessage().text).toContain("Dar baixa em contas a pagar");
-    // Só a busca do vínculo do chat.
-    expect(db.reads - before).toBe(1);
+    // A busca do vínculo do chat e o único centro de custo (para os exemplos).
+    expect(db.reads - before).toBe(2);
+    // Os centros ficam alguns segundos em memória: a próxima só lê o vínculo.
+    const again = db.reads;
+    await say("valeu");
+    expect(db.reads - again).toBe(1);
   });
 
   it("os comandos de consulta continuam funcionando", async () => {
@@ -1009,10 +1021,161 @@ describe("atalhos", () => {
     await say("contas a pagar hoje feito");
     const raw = sent.filter((x) => x.method === "sendMessage").at(-1)!;
     expect(raw.body.text!.length).toBeLessThanOrEqual(4096);
-    for (const row of raw.body.reply_markup!.inline_keyboard) {
+    for (const row of raw.body.reply_markup!.inline_keyboard!) {
       for (const b of row) expect(Buffer.byteLength(b.callback_data)).toBeLessThanOrEqual(64);
     }
     // O que não coube é avisado, não some em silêncio.
     expect(card().text).toMatch(/45|mais \d+/);
+  });
+});
+
+describe("botões fixos e ajuda com os centros do dono", () => {
+  const GROUP = { id: -500, type: "group", title: "Financeiro" };
+  /** A última mensagem como saiu para o Telegram (HTML cru e botões fixos). */
+  const lastSent = () => sent.filter((x) => x.method === "sendMessage").at(-1)!;
+  const menuTexts = (s: Sent) => (s.body.reply_markup?.keyboard ?? []).flat().map((b) => b.text);
+  const BUTTONS = ["📋 A pagar hoje", "📅 A pagar amanhã", "📊 Resumo do dia", "❓ Ajuda"];
+  const removeCenter = () => db.collection("costCenters").doc("cc1").delete();
+
+  it("/ajuda no privado: botões fixos e exemplos com os centros do dono", async () => {
+    seed("costCenters", [{ id: "cc2", ownerId: OWNER, name: "Obra Norte", createdAt: 0 }]);
+    await say("/ajuda");
+    const m = lastSent();
+    expect(menuTexts(m)).toEqual(BUTTONS);
+    expect(m.body.reply_markup).toMatchObject({
+      is_persistent: true,
+      resize_keyboard: true,
+      input_field_placeholder: "Ex.: Casa pago · 35,90 almoço",
+    });
+    const t = m.body.text!;
+    expect(t).toContain("<code>Casa pago</code> — as do centro de custo Casa que vencem hoje");
+    expect(t).toContain("<code>Casa e Obra Norte pagos</code> — dois centros de uma vez");
+    expect(t).toContain("<code>Casa pago ontem</code>");
+    expect(t).toContain("<code>Casa atrasadas pagas</code>");
+    expect(t).toContain("Os botões embaixo do campo de texto");
+    expect(t).not.toContain("Rita Chaves");
+  });
+
+  it("o exemplo da ajuda funciona: 'Casa pago' abre a baixa do centro", async () => {
+    seed("bills", [bill("b1", { description: "Feira", categoryId: "alim", accountId: "cora" })]);
+    await say("Casa pago");
+    expect(card().text).toContain("Casa · vencem");
+    expect(card().text).toContain("Feira");
+  });
+
+  it("📋 A pagar hoje e 📅 A pagar amanhã viram o /pagar do dia", async () => {
+    seed("bills", [
+      bill("h", { description: "Aluguel", accountId: "cora" }),
+      bill("a", { description: "Internet", dueDate: shift(TODAY, 1), accountId: "cora" }),
+    ]);
+    await say("📋 A pagar hoje");
+    expect(lastMessage().text).toContain("(hoje)");
+    expect(lastMessage().text).toContain("Aluguel");
+    expect(lastMessage().text).not.toContain("Internet");
+    await say("📅 A pagar amanhã");
+    expect(lastMessage().text).toContain("(amanhã)");
+    expect(lastMessage().text).toContain("Internet");
+  });
+
+  it("📊 Resumo do dia manda os três relatórios do /tudo", async () => {
+    await say("📊 Resumo do dia");
+    const all = messages().map((m) => m.text).join("\n");
+    expect(all).toContain("📋 Contas a pagar");
+    expect(all).toContain("📊 Gastos por categoria");
+    expect(all).toContain("🏢 Resultado por centro de custo");
+  });
+
+  it("❓ Ajuda traz a ajuda; o texto digitado sem emoji ou acento também vale", async () => {
+    await say("❓ Ajuda");
+    expect(menuTexts(lastSent())).toEqual(BUTTONS);
+    expect(lastSent().body.text).toContain("Dar baixa em contas a pagar");
+    await say("a pagar amanha");
+    expect(lastMessage().text).toContain("(amanhã)");
+  });
+
+  it("conversa solta no privado também devolve os botões fixos", async () => {
+    await say("oi");
+    expect(menuTexts(lastSent())).toEqual(BUTTONS);
+  });
+
+  it("um botão fixo encerra a pergunta que estava em aberto", async () => {
+    db.seed("telegramSettings", OWNER, {
+      ownerId: OWNER, chatId: "111", enabled: true, linkCode: null, updatedAt: 0,
+      awaiting: { draftId: "d1", field: "date", at: Date.now() },
+    });
+    seed("bills", [bill("h", { description: "Aluguel", accountId: "cora" })]);
+    await say("📋 A pagar hoje");
+    expect(lastMessage().text).toContain("Aluguel");
+    expect(db.get<{ awaiting: unknown }>("telegramSettings", OWNER)!.awaiting).toBeNull();
+  });
+
+  it("no grupo, o texto dos botões é conversa: o robô fica quieto", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
+    const before = sent.length;
+    await say("ajuda", GROUP, 222);
+    await say("📋 A pagar hoje", GROUP, 222);
+    expect(sent.length).toBe(before);
+  });
+
+  it("/ajuda no grupo: só as consultas, sem botões fixos", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
+    await say("/ajuda", GROUP, 222);
+    const m = lastSent();
+    expect(m.body.reply_markup).toBeUndefined();
+    expect(m.body.text).toContain("/contas");
+    expect(m.body.text).not.toContain("Dar baixa");
+  });
+
+  it("chat privado sem vínculo: avisa e tira os botões fixos que sobraram", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: null, enabled: false, linkCode: null, updatedAt: 0 });
+    await say("📋 A pagar hoje");
+    expect(lastSent().body.text).toContain("não está vinculado");
+    expect(lastSent().body.reply_markup).toEqual({ remove_keyboard: true });
+    await say("/ajuda");
+    expect(lastSent().body.reply_markup).toEqual({ remove_keyboard: true });
+    expect(lastSent().body.text).toContain("vincule este chat");
+    expect(lastSent().body.text).not.toContain("Dar baixa");
+  });
+
+  it("dono sem centro de custo: só os exemplos que servem para qualquer um", async () => {
+    await removeCenter();
+    await say("/ajuda");
+    const m = lastSent();
+    expect(m.body.text).not.toContain("centro de custo Casa");
+    expect(m.body.text).toContain("<code>Fulano pago ontem</code>");
+    expect(m.body.text).toContain("um botão dá baixa direto do relatório");
+    expect(m.body.reply_markup?.input_field_placeholder).toBe("Ex.: contas a pagar hoje feito · 35,90 almoço");
+  });
+
+  it("nome do centro com HTML vai escapado; nome comprido não estoura a dica do campo", async () => {
+    await removeCenter();
+    const name = "Sócios A&B <Matriz> — unidade de distribuição da região norte";
+    seed("costCenters", [{ id: "cc9", ownerId: OWNER, name, createdAt: 0 }]);
+    await say("/ajuda");
+    const m = lastSent();
+    expect(m.body.text).toContain("<code>Sócios A&amp;B &lt;Matriz&gt; — unidade de distribuição da região norte pago</code>");
+    expect(m.body.reply_markup!.input_field_placeholder!.length).toBeLessThanOrEqual(64);
+  });
+
+  it("vínculo pelo privado: exemplo com o centro do dono e botões fixos", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: null, enabled: false, linkCode: "cod123", updatedAt: 0 });
+    await say("/start cod123");
+    const linked = sent.find((x) => x.method === "sendMessage" && x.body.text?.includes("Vinculado"))!;
+    expect(linked.body.text).toContain("<code>Casa pago</code>");
+    expect(menuTexts(linked)).toEqual(BUTTONS);
+  });
+
+  it("vínculo por um grupo: sem botões fixos", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: null, enabled: false, linkCode: "cod123", updatedAt: 0 });
+    await say("/start cod123", GROUP, 222);
+    const linked = sent.find((x) => x.method === "sendMessage" && x.body.text?.includes("Vinculado"))!;
+    expect(linked.body.reply_markup).toBeUndefined();
+    expect(linked.body.text).toContain("chat <b>privado</b>");
+  });
+
+  it("/start num chat já vinculado: ajuda e botões fixos de volta", async () => {
+    await say("/start");
+    expect(menuTexts(lastSent())).toEqual(BUTTONS);
+    expect(lastSent().body.text).toContain("Dar baixa em contas a pagar");
   });
 });

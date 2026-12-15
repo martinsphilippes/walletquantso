@@ -21,13 +21,16 @@
 // Texto livre (sem "/"), só no chat PRIVADO vinculado:
 //   "Rita Chaves pago", "contas a pagar hoje feito", "35,90 almoço nubank"…
 //   vira um resumo com botões; nada é gravado antes do toque em Confirmar.
+//
+// Botões fixos (embaixo do campo de texto, só no chat privado vinculado):
+//   o toque chega como texto ("📋 A pagar hoje") e vira o comando equivalente.
 
 import { NextResponse } from "next/server";
 import {
   answerCallback,
   ensureWebhook,
-  helpText,
   linkByCode,
+  linkedText,
   ownerByChat,
   saveSettings,
   sendCostCenterDetail,
@@ -36,7 +39,8 @@ import {
   sendReports,
   type TelegramSettings,
 } from "@/server/telegram";
-import { handleCallback, handleText, isRequest } from "@/server/telegram-bot";
+import { exampleCenters, handleCallback, handleText, isRequest, sendHelp } from "@/server/telegram-bot";
+import { menuCommand, menuPlaceholder } from "@/lib/telegram/menu";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -106,10 +110,14 @@ export async function POST(req: Request) {
     if (!msg?.text) return NextResponse.json({ ok: true });
     const chatId = String(msg.chat.id);
     const chatName = msg.chat.title || msg.chat.first_name || msg.chat.username || null;
-    const text = msg.text.trim();
-    warn = () => sendMessage(chatId, FAILED);
-
     const isPrivate = msg.chat.type === "private";
+    const typed = msg.text.trim();
+    // Toque num botão fixo chega como texto ("📋 A pagar hoje"): vira o comando.
+    // Só no privado, o único com os botões — num grupo, "ajuda" é conversa.
+    const text = (isPrivate ? menuCommand(typed) : null) ?? typed;
+    warn = () => sendMessage(chatId, FAILED);
+    // No chat privado, o aviso também tira os botões fixos de um vínculo antigo.
+    const notLinked = () => sendMessage(chatId, NOT_LINKED, undefined, isPrivate ? "remove" : undefined);
 
     // ── Texto livre: baixa ou lançamento ───────────────────────────────────
     if (!text.startsWith("/")) {
@@ -121,7 +129,7 @@ export async function POST(req: Request) {
       }
       const s = await ownerByChat(chatId);
       // Chat privado sem vínculo: quem tenta lançar fica sabendo o que falta.
-      if (!s) await sendMessage(chatId, isRequest(text) ? NOT_LINKED : helpText(false));
+      if (!s) await (isRequest(text) ? notLinked() : sendHelp(chatId, null));
       else if (!canWrite(s, msg.chat, msg.from?.id)) await sendMessage(chatId, PRIVATE_ONLY);
       else await handleText(s, text);
       return NextResponse.json({ ok: true });
@@ -133,20 +141,26 @@ export async function POST(req: Request) {
 
     if (cmd.startsWith("/start")) {
       if (!arg) {
-        await sendMessage(
-          chatId,
-          "Olá! Para vincular, abra o WalletQuantso em <b>Configurações › Telegram</b> e toque em <b>Vincular meu Telegram</b>.",
-        );
+        // Já vinculado (ex.: tocou em "Reiniciar"): ajuda e botões fixos de volta.
+        const linked = await ownerByChat(chatId);
+        if (linked && canWrite(linked, msg.chat, msg.from?.id)) await sendHelp(chatId, linked);
+        else {
+          await sendMessage(
+            chatId,
+            "Olá! Para vincular, abra o WalletQuantso em <b>Configurações › Telegram</b> e toque em <b>Vincular meu Telegram</b>.",
+          );
+        }
       } else {
         const owner = await linkByCode(arg, chatId, chatName);
         if (owner) {
           await ensureWebhook().catch(() => {});
+          // No privado (o único que grava): exemplo com um centro do dono e botões fixos.
+          const centers = isPrivate ? await exampleCenters(owner) : [];
           await sendMessage(
             chatId,
-            "✅ Vinculado! Todo dia de manhã você recebe as contas a pagar por conta, os gastos do mês por categoria e o resultado por centro de custo. Comandos: /contas, /gastos, /centros ou /tudo (os três)." +
-              (isPrivate
-                ? "\n\nPara dar baixa, é só escrever: <code>Rita Chaves pago</code> ou <code>contas a pagar hoje feito</code>. Para lançar: <code>35,90 almoço</code>. Mande /ajuda para ver tudo."
-                : "\n\nPara dar baixa e lançar pelo Telegram, vincule o seu chat <b>privado</b> com o robô: grupo só recebe os relatórios."),
+            linkedText(isPrivate, centers),
+            undefined,
+            isPrivate ? { placeholder: menuPlaceholder(centers) } : undefined,
           );
           try {
             await sendReports(owner, "all");
@@ -166,7 +180,7 @@ export async function POST(req: Request) {
 
     const entryType = is("gasto") || is("despesa") ? "expense" : is("receita") ? "income" : null;
     if (entryType) {
-      if (!s) await sendMessage(chatId, NOT_LINKED);
+      if (!s) await notLinked();
       else if (!canWrite(s, msg.chat, msg.from?.id)) await sendMessage(chatId, PRIVATE_ONLY);
       else if (!arg) {
         await sendMessage(
@@ -181,14 +195,14 @@ export async function POST(req: Request) {
 
     const dayKind = is("pagar") ? "payable" : is("receber") ? "receivable" : null;
     if (dayKind) {
-      if (!s) await sendMessage(chatId, NOT_LINKED);
+      if (!s) await notLinked();
       else await sendDayBills(s.ownerId, dayKind, arg);
       return NextResponse.json({ ok: true });
     }
 
     // /centro <nome> antes de /centros (prefixo em comum).
     if (is("centro")) {
-      if (!s) await sendMessage(chatId, NOT_LINKED);
+      if (!s) await notLinked();
       else await sendCostCenterDetail(s.ownerId, arg);
       return NextResponse.json({ ok: true });
     }
@@ -201,12 +215,13 @@ export async function POST(req: Request) {
     };
     const kind = Object.keys(kinds).find((k) => cmd.startsWith(k));
     if (kind) {
-      if (!s) await sendMessage(chatId, NOT_LINKED);
+      if (!s) await notLinked();
       else await sendReports(s.ownerId, kinds[kind]);
       return NextResponse.json({ ok: true });
     }
 
-    await sendMessage(chatId, helpText(isPrivate));
+    // /ajuda (ou comando desconhecido): no privado do dono, com exemplos e botões fixos.
+    await sendHelp(chatId, s && canWrite(s, msg.chat, msg.from?.id) ? s : null);
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("telegram webhook:", (err as Error).message);
