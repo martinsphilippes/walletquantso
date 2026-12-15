@@ -7,6 +7,7 @@
 
 import type { Account, Bill } from "@/types";
 import { remaining } from "@/lib/bills/status";
+import { settleLink } from "@/lib/telegram/billcode";
 
 /** Limite do Telegram é 4096; folga para o rodapé e escapes. */
 const MAX_MESSAGE = 3800;
@@ -25,7 +26,7 @@ export interface PayablesGroup {
   accountName: string;
   total: number;
   overdue: number;
-  bills: Array<{ dueDate: string; description: string; open: number; status: "overdue" | "today" | "future" }>;
+  bills: Array<{ id?: string; dueDate: string; description: string; open: number; status: "overdue" | "today" | "future" }>;
 }
 
 /** Títulos a pagar em aberto agrupados por conta, ordenados por vencimento. */
@@ -53,7 +54,7 @@ export function groupPayablesByAccount(
       groups.set(key, g);
     }
     const status = b.dueDate < todayIso ? "overdue" : b.dueDate === todayIso ? "today" : "future";
-    g.bills.push({ dueDate: b.dueDate, description: b.description, open, status });
+    g.bills.push({ id: b.id, dueDate: b.dueDate, description: b.description, open, status });
     g.total = round(g.total + open);
     if (status === "overdue") g.overdue = round(g.overdue + open);
   }
@@ -77,12 +78,14 @@ const STATUS_ICON = { overdue: "🔴", today: "🟡", future: "⚪" } as const;
 /**
  * Mensagens prontas para enviar (HTML do Telegram). A primeira traz o
  * cabeçalho e o total geral; cada conta começa com o próprio subtotal.
- * Contas grandes são divididas em continuações.
+ * Contas grandes são divididas em continuações. `links`: cada linha termina
+ * com o comando de baixa daquele título (só no chat privado, que grava).
  */
 export function buildPayablesMessages(
   bills: Bill[],
   accounts: Account[],
   todayIso: string,
+  opts: { links?: boolean } = {},
 ): string[] {
   const groups = groupPayablesByAccount(bills, accounts, todayIso);
   const total = round(groups.reduce((s, g) => s + g.total, 0));
@@ -115,7 +118,9 @@ export function buildPayablesMessages(
       (g.overdue > 0 ? ` · 🔴 ${brl(g.overdue)}` : "");
     let block = title;
     for (const b of g.bills) {
-      const line = `${STATUS_ICON[b.status]} ${brDate(b.dueDate)} · ${escapeHtml(b.description)} · ${brl(b.open)}`;
+      const line =
+        `${STATUS_ICON[b.status]} ${brDate(b.dueDate)} · ${escapeHtml(b.description)} · ${brl(b.open)}` +
+        (opts.links && b.id ? ` · ${settleLink(b.id)}` : "");
       if (block.length + line.length + 1 > MAX_MESSAGE) {
         push(block);
         block = `<b>🏦 ${escapeHtml(g.accountName)}</b> (continuação)`;

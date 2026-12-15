@@ -8,6 +8,7 @@
 
 import type { Account, Bill, Category, Contact, CostCenter } from "@/types";
 import { remaining } from "@/lib/bills/status";
+import { settleLink } from "@/lib/telegram/billcode";
 import { escapeHtml } from "./payables-telegram";
 
 const MAX_MESSAGE = 3800;
@@ -109,7 +110,8 @@ export function costCenterOfBill(b: Bill, byCat: Map<string, Category>): string 
 /**
  * Títulos em aberto de um tipo (a pagar / a receber) vencendo no intervalo,
  * organizados por centro de custo: total geral no topo e, em cada centro,
- * o subtotal e os títulos (descrição, contato, conta e valor).
+ * o subtotal e os títulos (descrição, contato, conta e valor). `links`: cada
+ * linha termina com o comando de baixa daquele título (só no chat privado).
  */
 export function buildDayBillsMessages(
   kind: "payable" | "receivable",
@@ -120,6 +122,7 @@ export function buildDayBillsMessages(
   costCenters: CostCenter[],
   range: DateRange,
   todayIso: string,
+  opts: { links?: boolean } = {},
 ): string[] {
   const accName = new Map(accounts.map((a) => [a.id!, a.name]));
   const contactName = new Map(contacts.map((c) => [c.id!, c.name]));
@@ -178,7 +181,9 @@ export function buildDayBillsMessages(
       const acc = b.accountId ? accName.get(b.accountId) : "";
       const extras = [who, acc].filter(Boolean).map((x) => escapeHtml(x!)).join(" · ");
       const day = multi ? `${brDate(b.dueDate).slice(0, 5)} · ` : "";
-      const line = `• ${day}${escapeHtml(b.description)} — <b>${brl(remaining(b))}</b>${extras ? ` <i>(${extras})</i>` : ""}`;
+      const line =
+        `• ${day}${escapeHtml(b.description)} — <b>${brl(remaining(b))}</b>${extras ? ` <i>(${extras})</i>` : ""}` +
+        (opts.links && b.id ? ` · ${settleLink(b.id)}` : "");
       if (block.length + line.length + 1 > MAX_MESSAGE) {
         push(block);
         block = `<b>🏢 ${escapeHtml(g.name)}</b> (continuação)`;

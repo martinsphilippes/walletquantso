@@ -210,7 +210,8 @@ function accountButtons(id: string, accounts: Account[]): Button[][] {
   );
 }
 
-function dateButtons(id: string, settle: boolean): Button[][] {
+/** `due`: texto do botão "pagar no vencimento" (só na baixa; null = sem ele). */
+function dateButtons(id: string, due: string | null): Button[][] {
   const rows: Button[][] = [
     [
       { text: "Hoje", data: cb(id, "dt", "t") },
@@ -218,7 +219,7 @@ function dateButtons(id: string, settle: boolean): Button[][] {
       { text: "Anteontem", data: cb(id, "dt", "a") },
     ],
   ];
-  if (settle) rows.push([{ text: "📆 Cada um no seu vencimento", data: cb(id, "dt", "due") }]);
+  if (due) rows.push([{ text: due, data: cb(id, "dt", "due") }]);
   rows.push([{ text: "✏️ Digitar outra data", data: cb(id, "dt", "ask") }]);
   rows.push([{ text: "⬅️ Voltar", data: cb(id, "v", "main") }]);
   return rows;
@@ -347,7 +348,7 @@ function entryCard(id: string, entry: EntryData, view: string, lk: Lookups, simi
       [entry.accountId ? { text: "⬅️ Voltar", data: cb(id, "v", "main") } : { text: "❌ Cancelar", data: cb(id, "x") }],
     ];
   } else if (screen === "date") {
-    keyboard = dateButtons(id, false);
+    keyboard = dateButtons(id, null);
   } else if (screen === "cat" || screen.startsWith("cat:") || screen.startsWith("sub:")) {
     keyboard = categoryKeyboard(id, entry, screen, lk);
   } else {
@@ -457,8 +458,20 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
       lines.push(`💲 Baixa parcial: <b>${brl(custom.pay)}</b> — ficam ${brl(rest)} em aberto`);
     }
   }
+  // Um título só, já vencido: "no vencimento" é a data dele (conta antiga
+  // que foi paga em dia e só não tinha sido registrada).
+  const only = single ? plan[0]?.bill : undefined;
+  const lateOne = only && only.dueDate < lk.today ? only : undefined;
   lines.push(
-    `📅 ${payWord}: ${data.payDate === "due" ? "cada vencido no dia do vencimento; os demais, hoje" : dateLabel(data.payDate, lk.today)}`,
+    `📅 ${payWord}: ${
+      data.payDate !== "due"
+        ? dateLabel(data.payDate, lk.today)
+        : single
+          ? lateOne
+            ? `${dateLabel(lateOne.dueDate, lk.today)} (no vencimento)`
+            : dateLabel(lk.today, lk.today)
+          : "cada vencido no dia do vencimento; os demais, hoje"
+    }`,
   );
   const override = data.accountId ? lk.accounts.find((a) => a.id === data.accountId) : null;
   const scope = accountScope(data, bills);
@@ -483,7 +496,10 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
       [{ text: "⬅️ Voltar", data: cb(id, "v", "main") }],
     ];
   } else if (view === "date") {
-    keyboard = dateButtons(id, true);
+    keyboard = dateButtons(
+      id,
+      !single ? "📆 Cada um no seu vencimento" : lateOne ? `📆 No vencimento (${ddmm(lateOne.dueDate)})` : null,
+    );
   } else {
     keyboard = [];
     if (selected.length > 0) {

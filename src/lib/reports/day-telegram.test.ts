@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { buildDayBillsMessages, parseDateArg, parseOneDate, describeRange } from "./day-telegram";
 import type { Account, Bill, Category, Contact, CostCenter } from "@/types";
+import { settleLink } from "@/lib/telegram/billcode";
 
 // 21/09/2026 é segunda-feira.
 const TODAY = "2026-09-21";
@@ -97,5 +98,24 @@ describe("buildDayBillsMessages", () => {
   it("dia vazio", () => {
     const msgs = buildDayBillsMessages("payable", bills, accounts, contacts, categories, centers, { start: "2026-09-23", end: "2026-09-23" }, TODAY);
     expect(msgs[0]).toContain("Nenhum título a pagar neste dia");
+  });
+});
+
+describe("buildDayBillsMessages com o link de baixa de cada linha", () => {
+  const bills = [
+    bill({ id: "x1", description: "Diária", categoryId: "mot-d", accountId: "c" }),
+    bill({ id: "x2", description: "Aluguel", costCenterId: "rita" }),
+  ];
+  const day = { start: TODAY, end: TODAY };
+
+  it("cada linha termina com o /baixa_… do seu título", () => {
+    const m = buildDayBillsMessages("payable", bills, accounts, contacts, categories, centers, day, TODAY, { links: true }).join("\n");
+    expect(m).toContain(`• Diária — <b>R$\u00a0100,00</b> <i>(Cora)</i> · ${settleLink("x1")}`);
+    expect(m).toContain(`• Aluguel — <b>R$\u00a0100,00</b> · ${settleLink("x2")}`);
+  });
+
+  it("sem pedir (grupo), as linhas ficam como antes", () => {
+    const m = buildDayBillsMessages("payable", bills, accounts, contacts, categories, centers, day, TODAY).join("\n");
+    expect(m).not.toContain("/baixa_");
   });
 });

@@ -573,6 +573,26 @@ export function resolveLine(p: ParsedLine, data: OwnerData, today: string): Reso
  * Rascunho de baixa para o título parecido com um lançamento ("320 energia"
  * com o título Energia em aberto): o dono troca o gasto novo pela baixa.
  */
+/**
+ * Baixa do título escolhido pelo link /baixa_… de uma linha de relatório.
+ * Mais de um (dois títulos com o mesmo código, raríssimo): nenhum vem
+ * marcado, e a pessoa escolhe.
+ */
+export function settleChosen(bills: Bill[], today: string): SettleData {
+  const shown = [...bills].sort(byDue).slice(0, MAX_ITEMS);
+  const one = shown.length === 1;
+  return {
+    kind: "settle",
+    billKind: shown[0].kind,
+    title: one ? shown[0].description : "Qual destes?",
+    items: shown.map((b) => ({ id: b.id!, on: one })),
+    payDate: today,
+    accountId: null,
+    amount: null,
+    mode: "auto",
+  };
+}
+
 export function settleFromEntry(entry: EntryData, bill: Bill): SettleData {
   const open = remaining(bill);
   return {

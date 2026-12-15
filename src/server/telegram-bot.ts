@@ -25,6 +25,8 @@ import {
   type TelegramSettings,
 } from "./telegram";
 import { menuPlaceholder } from "@/lib/telegram/menu";
+import { billCode } from "@/lib/telegram/billcode";
+import { remaining } from "@/lib/bills/status";
 import { audit, createEntry, removeEntry, settleBill, undoSettle, type SettleOutcome } from "./telegram-ledger";
 import { todayBr } from "@/lib/br/date";
 import { brl } from "@/lib/br/money";
@@ -55,6 +57,7 @@ import {
   buildMemory,
   rememberEntry,
   resolveLine,
+  settleChosen,
   settleFromEntry,
   type EntryMemory,
   type OwnerData,
@@ -399,6 +402,27 @@ export async function handleText(s: TelegramSettings, text: string, forced?: "ex
       );
     }
   }
+}
+
+/**
+ * Link /baixa_<código> de uma linha de relatório: abre o resumo da baixa só
+ * daquele título. Os títulos são relidos na hora (o relatório pode ser antigo).
+ */
+export async function openBillByCode(s: TelegramSettings, code: string): Promise<void> {
+  const chatId = s.chatId!;
+  const hits = (await list<Bill>("bills", s.ownerId, true)).filter((b) => b.id && billCode(b.id) === code);
+  const open = hits.filter((b) => remaining(b) > 0);
+  if (open.length === 0) {
+    await sendMessage(
+      chatId,
+      hits.length > 0
+        ? `✔️ <b>${esc(hits[0].description)}</b> já está quitado.`
+        : "Não achei esse título: ele pode ter sido excluído. Mande /contas para a lista atualizada.",
+    );
+    return;
+  }
+  const same = open.filter((b) => b.kind === open[0].kind);
+  await createDraft(s.ownerId, chatId, settleChosen(same, todayBr()), new Map(same.map((b) => [b.id!, b])));
 }
 
 // ── Toque em botão ─────────────────────────────────────────────────────────

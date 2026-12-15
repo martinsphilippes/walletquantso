@@ -192,6 +192,14 @@ digitar. Os botões aparecem no vínculo e a cada `/ajuda`. Os exemplos do
 `/ajuda` (e a dica no campo de texto) usam os **centros de custo do próprio
 dono**, lidos na hora — nada fica fixo no código.
 
+**Baixa por linha.** No chat privado, cada linha dos relatórios `/contas`,
+`/pagar` e `/receber` termina com um link `/baixa_<código>`: tocar nele abre
+o resumo da baixa só daquele título. O código sai de um hash do id do título
+(nada é guardado, e um relatório antigo continua apontando para o título
+certo). Para conta antiga que foi paga em dia e só não tinha sido registrada,
+o botão **📅 Data** do resumo oferece **No vencimento (dd/mm)**. Em grupo, os
+relatórios saem sem os links.
+
 Como funciona, e por quê:
 
 - **Nada é gravado direto.** Cada pedido vira um resumo com botões (conta,
