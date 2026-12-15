@@ -4,11 +4,23 @@
 // Every create/update/delete appends an append-only audit entry so manual
 // changes are traceable alongside imports.
 
-import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, updateDoc, where } from "firebase/firestore";
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
 import { db } from "./firebase";
 import { COLLECTIONS, appendAudit } from "./firestore";
 import { dedupHash } from "@/lib/import/engine";
 import { computeFee, feeApplies, learnedPercent, linkedChargesFor, mainAmount } from "@/lib/fees/fee";
+import { paymentsWithNewDates, planDateChange } from "@/lib/transactions/date-change";
 import { setRidesBillState } from "./drivers";
 import { liveList } from "./live-store";
 import type { Account, Bill, BillPayment, Transaction, TransactionType } from "@/types";
@@ -66,6 +78,39 @@ async function syncLinkedPayments(
     }
   }
   return detachedFrom;
+}
+
+/**
+ * Baixas de títulos feitas com lançamentos que mudaram de dia (comuns ou
+ * vinculadas) levam a nova data: o título mostra o mesmo dia de pagamento
+ * que Lançamentos. `txDates`: id do lançamento → nova data. Devolve quantos
+ * títulos mudaram. Falhas são ignoradas: o lançamento é o que importa.
+ */
+async function syncPaymentDates(ownerId: string, txDates: Map<string, string>): Promise<number> {
+  if (txDates.size === 0) return 0;
+  let all: Bill[];
+  try {
+    all = await liveList<Bill>(COLLECTIONS.bills, ownerId);
+  } catch {
+    return 0;
+  }
+  let changed = 0;
+  for (const b of all) {
+    if (!b.id || !paymentsWithNewDates(b.payments ?? [], txDates)) continue;
+    try {
+      // Relê o título: grava sobre o que está no banco agora, não sobre a cópia da tela.
+      const ref = doc(db, COLLECTIONS.bills, b.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) continue;
+      const payments = paymentsWithNewDates((snap.data() as Bill).payments ?? [], txDates);
+      if (!payments) continue;
+      await updateDoc(ref, { payments });
+      changed++;
+    } catch {
+      /* título apagado ou sem permissão: segue */
+    }
+  }
+  return changed;
 }
 
 export interface TransactionInput {
@@ -425,6 +470,11 @@ export async function updateTransaction(
   if (old?.billId && detachedFrom.includes(old.billId)) {
     await updateDoc(ref, { billId: null, billPaymentId: null }).catch(() => {});
   }
+  // Baixa comum feita com este lançamento: a data da baixa acompanha (as
+  // vinculadas já foram acima, com valor e conta).
+  if (old && old.date !== input.date) {
+    await syncPaymentDates(ownerId, new Map([[id, input.date]]));
+  }
   await appendAudit({
     ownerId,
     action: "manual_update",
@@ -457,6 +507,45 @@ export async function bulkPatchTransactions(
     details: { bulk: true, count: ids.length, patch },
     at: Date.now(),
   });
+}
+
+/**
+ * Muda a data de vários lançamentos de uma vez (edição em massa).
+ *
+ * Só a data muda. O dedupHash fica como está de propósito: ele identifica a
+ * linha do extrato de onde o lançamento veio, e reimportar o mesmo extrato
+ * não pode duplicar o que só mudou de dia. Vão junto para a nova data a taxa
+ * da conta e os gastos das regras vinculadas gerados pelo lançamento, e a
+ * baixa do título feita com ele. As datas antigas ficam na auditoria.
+ *
+ * `all`: os lançamentos carregados na tela, para achar taxas e vinculados sem
+ * ler um a um. Grava em lotes de até 400 (rápido mesmo com milhares).
+ */
+export async function bulkSetTransactionDate(
+  ownerId: string,
+  ids: string[],
+  date: string,
+  all: Transaction[],
+): Promise<{ updated: number; unchanged: number; bills: number }> {
+  const plan = planDateChange(all, ids, date);
+  const writes = [...plan.writes];
+  for (let i = 0; i < writes.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const [id, d] of writes.slice(i, i + 400)) {
+      batch.update(doc(db, COLLECTIONS.transactions, id), { date: d });
+    }
+    await batch.commit();
+  }
+  const bills = await syncPaymentDates(ownerId, plan.writes);
+  if (plan.before.length > 0) {
+    await appendAudit({
+      ownerId,
+      action: "manual_update",
+      details: { bulk: true, count: plan.before.length, patch: { date }, before: plan.before, bills },
+      at: Date.now(),
+    });
+  }
+  return { updated: plan.before.length, unchanged: plan.unchanged, bills };
 }
 
 /** Delete a transaction. */
