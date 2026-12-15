@@ -4,12 +4,14 @@
 // selecionados") que abre uma lista com caixas de marcar. Usada nos filtros
 // de coluna das tabelas e no filtro de contas de Lançamentos.
 //
-// A lista abre num portal em posição fixa (relativa à janela): não é cortada
-// nem cria rolagem dentro das tabelas com rolagem horizontal, e um toque nela
-// não aciona o <label> que envolve o filtro.
+// A lista abre num portal preso à página, junto do botão (usePopover): não é
+// cortada nem cria rolagem dentro das tabelas com rolagem horizontal, rola
+// junto com o botão, não sai do lugar quando o iPad desloca a tela (teclado)
+// e um toque nela não aciona o <label> que envolve o filtro.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { popoverStyle, usePopover } from "@/components/usePopover";
 
 export interface MultiOption {
   value: string;
@@ -31,36 +33,23 @@ export function MultiSelect({
   style?: React.CSSProperties;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const PANEL_W = 260;
-
-  function place() {
-    const r = btnRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - PANEL_W - 8));
-    const below = window.innerHeight - r.bottom - 12;
-    const above = r.top - 12;
-    if (below >= 200 || below >= above) {
-      setPos({ left, top: r.bottom + 4, maxHeight: Math.min(360, below) });
-    } else {
-      setPos({ left, bottom: window.innerHeight - r.top + 4, maxHeight: Math.min(360, above) });
-    }
-  }
+  // Barra de botões (~50 px) mais um item (~37 px) por opção, até 360 px.
+  const wanted = Math.min(360, 52 + Math.max(1, options.length) * 37);
+  const { pos, place } = usePopover(
+    open,
+    btnRef,
+    { width: 260, wanted, minHeight: 160 },
+    () => setOpen(false),
+  );
 
   useEffect(() => {
     if (!open) return;
-    place();
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
       if (panelRef.current?.contains(t) || btnRef.current?.contains(t)) return;
-      setOpen(false);
-    };
-    const onScroll = (e: Event) => {
-      // Rolar a própria lista não fecha; rolar a página, sim.
-      if (panelRef.current && e.target instanceof Node && panelRef.current.contains(e.target)) return;
       setOpen(false);
     };
     // Tab segue para o próximo campo e fecha a lista. Esc fecha só a lista:
@@ -76,13 +65,9 @@ export function MultiSelect({
       setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", place);
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", place);
       document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
@@ -105,7 +90,10 @@ export function MultiSelect({
       <button
         ref={btnRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (open) setOpen(false);
+          else if (place()) setOpen(true);
+        }}
         title={selected.length > 1 ? selected.map((v) => options.find((o) => o.value === v)?.label ?? v).join(", ") : undefined}
         style={{
           display: "flex",
@@ -136,12 +124,7 @@ export function MultiSelect({
           role="listbox"
           aria-multiselectable
           style={{
-            position: "fixed",
-            left: pos.left,
-            top: pos.top,
-            bottom: pos.bottom,
-            width: PANEL_W,
-            maxHeight: pos.maxHeight,
+            ...popoverStyle(pos),
             overflowY: "auto",
             zIndex: 1000,
             background: "var(--surface)",

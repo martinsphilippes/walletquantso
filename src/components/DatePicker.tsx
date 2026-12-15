@@ -18,12 +18,14 @@
 // filtros de período): o campo mostra o `placeholder` e o calendário ganha
 // "Limpar".
 //
-// O calendário abre num portal em posição fixa: não é cortado pelas tabelas
-// com rolagem, acompanha o campo quando a página rola e um toque nele não
-// aciona o <label> que envolve o campo.
+// O calendário abre num portal preso à página, junto do campo (usePopover):
+// não é cortado pelas tabelas com rolagem, rola junto com o campo, não sai do
+// lugar quando o iPad desloca a tela (teclado) e um toque nele não aciona o
+// <label> que envolve o campo.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { popoverStyle, usePopover } from "@/components/usePopover";
 import { todayBr } from "@/lib/br/date";
 import {
   addMonths,
@@ -42,6 +44,9 @@ import {
 
 const PANEL_W = 312;
 const PANEL_H = 420;
+/** Com menos espaço que isto, o calendário rola por dentro. */
+const PANEL_MIN_H = 240;
+const PANEL_PLACE = { width: PANEL_W, wanted: PANEL_H, minHeight: PANEL_MIN_H };
 
 /** "quinta-feira" → "Quinta-feira" (só a primeira letra). */
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -63,7 +68,6 @@ export function DatePicker({
   ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
   const [view, setView] = useState<{ y: number; m: number }>(() => {
     const { y, m } = partsOf(isIsoDate(value) ? value : todayBr());
     return { y, m };
@@ -75,6 +79,8 @@ export function DatePicker({
   const panelRef = useRef<HTMLDivElement>(null);
   /** Toque ou clique começou dentro do calendário (não fecha ao perder o foco). */
   const pointerInPanel = useRef(false);
+  // Calendário junto do campo; se o campo some (quadro minimizado), fecha.
+  const { pos, place } = usePopover(open, boxRef, PANEL_PLACE, () => setOpen(false));
 
   const today = todayBr();
   const selected = isIsoDate(value) ? value : "";
@@ -85,22 +91,6 @@ export function DatePicker({
     if (!allowEmpty && !isIsoDate(value)) onChange(today);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, allowEmpty]);
-
-  /** Posiciona o calendário junto do campo; false se o campo saiu da tela. */
-  function place(): boolean {
-    const r = boxRef.current?.getBoundingClientRect();
-    if (!r) return false;
-    if (r.bottom < 0 || r.top > window.innerHeight) return false;
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - PANEL_W - 8));
-    const below = window.innerHeight - r.bottom - 12;
-    const above = r.top - 12;
-    if (below >= PANEL_H || below >= above) {
-      setPos({ left, top: r.bottom + 4, maxHeight: Math.min(PANEL_H, below) });
-    } else {
-      setPos({ left, bottom: window.innerHeight - r.top + 4, maxHeight: Math.min(PANEL_H, above) });
-    }
-    return true;
-  }
 
   const focusField = () => inputRef.current?.focus({ preventScroll: true });
 
@@ -143,12 +133,6 @@ export function DatePicker({
       if (boxRef.current?.contains(t)) return;
       setOpen(false);
     };
-    // A página rolou ou a tela mudou: o calendário acompanha o campo (rolar o
-    // próprio calendário não mexe em nada).
-    const follow = (e: Event) => {
-      if (panelRef.current && e.target instanceof Node && panelRef.current.contains(e.target)) return;
-      if (!place()) setOpen(false);
-    };
     // Com o foco no campo, as teclas são tratadas por ele. Com o foco em outro
     // lugar: TAB fecha; Esc fecha só o calendário, ouvido antes dos outros
     // (captura) e marcado como já usado, para a janela em volta não fechar.
@@ -163,13 +147,9 @@ export function DatePicker({
       setOpen(false);
     };
     document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("scroll", follow, true);
-    window.addEventListener("resize", follow);
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("scroll", follow, true);
-      window.removeEventListener("resize", follow);
       document.removeEventListener("keydown", onKey, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -359,12 +339,7 @@ export function DatePicker({
           // Tocar no calendário não tira o foco do campo (o TAB segue dele).
           onMouseDown={(e) => e.preventDefault()}
           style={{
-            position: "fixed",
-            left: pos.left,
-            top: pos.top,
-            bottom: pos.bottom,
-            width: PANEL_W,
-            maxHeight: pos.maxHeight,
+            ...popoverStyle(pos),
             overflowY: "auto",
             overscrollBehavior: "contain",
             zIndex: 1000,

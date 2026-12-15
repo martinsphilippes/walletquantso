@@ -20,12 +20,14 @@
 // Uso igual ao do <select>: value, onChange((e) => e.target.value), disabled,
 // title, style, className e <option> como filhos. `required` só marca a caixa
 // para leitores de tela: quem confere o preenchimento é a própria tela, com a
-// mensagem dela. A lista abre num portal em posição fixa: não é cortada pelas
-// tabelas com rolagem, fica acima das janelas sobrepostas e acompanha a caixa
-// quando a página rola.
+// mensagem dela. A lista abre num portal preso à página, junto da caixa
+// (usePopover): não é cortada pelas tabelas com rolagem, fica acima das
+// janelas sobrepostas, rola junto com a caixa e não sai do lugar quando o
+// iPad desloca a tela (teclado).
 
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { popoverStyle, usePopover } from "@/components/usePopover";
 import {
   edgeIndex,
   optionsFromChildren,
@@ -53,14 +55,6 @@ interface SelectBoxProps {
   "aria-label"?: string;
 }
 
-interface ListPos {
-  left: number;
-  width: number;
-  top?: number;
-  bottom?: number;
-  maxHeight: number;
-}
-
 export function SelectBox({
   value,
   onChange,
@@ -81,7 +75,6 @@ export function SelectBox({
 
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  const [pos, setPos] = useState<ListPos | null>(null);
   const boxRef = useRef<HTMLSpanElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -93,6 +86,16 @@ export function SelectBox({
   /** A tecla já foi usada na busca por letra (o texto que ela digitaria é ignorado). */
   const keyHandled = useRef(false);
   const listId = useId();
+  // Lista junto da caixa, no mínimo da largura dela; se a caixa some, fecha.
+  const { pos, place } = usePopover(
+    open,
+    boxRef,
+    (anchor) => {
+      const wanted = Math.min(LIST_MAX_H, options.length * 36 + 12);
+      return { width: Math.max(anchor.width, LIST_MIN_W), wanted, minHeight: 120 };
+    },
+    () => setOpen(false),
+  );
 
   /** Avisa a tela como o <select> faria (só quando o valor muda). */
   const choose = (idx: number) => {
@@ -101,26 +104,6 @@ export function SelectBox({
     const target = { value: o.value };
     onChange?.({ target, currentTarget: target } as unknown as React.ChangeEvent<HTMLSelectElement>);
   };
-
-  /** Posiciona a lista junto da caixa; false se a caixa saiu da tela. */
-  function place(): boolean {
-    const r = boxRef.current?.getBoundingClientRect();
-    if (!r) return false;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    if (r.bottom < 0 || r.top > vh) return false;
-    const width = Math.min(Math.max(r.width, LIST_MIN_W), vw - 16);
-    const left = Math.max(8, Math.min(r.left, vw - width - 8));
-    const below = vh - r.bottom - 10;
-    const above = r.top - 10;
-    const wanted = Math.min(LIST_MAX_H, options.length * 36 + 12);
-    if (below >= wanted || below >= above) {
-      setPos({ left, width, top: r.bottom + 4, maxHeight: Math.max(120, Math.min(LIST_MAX_H, below)) });
-    } else {
-      setPos({ left, width, bottom: vh - r.top + 4, maxHeight: Math.min(LIST_MAX_H, above) });
-    }
-    return true;
-  }
 
   const focusField = () => inputRef.current?.focus({ preventScroll: true });
 
@@ -167,19 +150,9 @@ export function SelectBox({
       if (boxRef.current?.contains(t)) return;
       setOpen(false);
     };
-    // A página rolou ou a tela mudou: a lista acompanha a caixa (rolar a
-    // própria lista não mexe em nada).
-    const follow = (e: Event) => {
-      if (listRef.current && e.target instanceof Node && listRef.current.contains(e.target)) return;
-      if (!place()) setOpen(false);
-    };
     document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("scroll", follow, true);
-    window.addEventListener("resize", follow);
     return () => {
       document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("scroll", follow, true);
-      window.removeEventListener("resize", follow);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -371,7 +344,7 @@ export function SelectBox({
             id={listId}
             role="listbox"
             className="select-box-list"
-            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight }}
+            style={popoverStyle(pos)}
             // Tocar na lista não tira o foco do campo.
             onMouseDown={(e) => e.preventDefault()}
           >
