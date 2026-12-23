@@ -17,7 +17,7 @@ vi.mock("@/server/firebase-admin", () => ({
 
 const { POST } = await import("../../app/api/telegram/webhook/route");
 const { resetBotCache, cleanupDrafts } = await import("./telegram-bot");
-const { resetTelegramState } = await import("./telegram");
+const { resetTelegramState, cleanupReports } = await import("./telegram");
 
 const SECRET = "segredo";
 const OWNER = "owner1";
@@ -210,6 +210,8 @@ describe("segurança do webhook", () => {
 
     await say("/pagar hoje", GROUP, 222);
     expect(messages().every((m) => m.buttons.length === 0)).toBe(true);
+    // Sem botão, nada guardado para eles.
+    expect(db.all("telegramReports")).toHaveLength(0);
 
     await say("/ajuda", GROUP, 222);
     expect(lastMessage().text).toContain("/contas");
@@ -561,6 +563,108 @@ describe("baixa pelo centro de custo (os grupos do /pagar)", () => {
     expect(view()).toContain("2 de 2 marcado(s) · R$ 358,00");
     await tap("Confirmar");
     expect(paid()).toEqual(["d3", "d4"]);
+  });
+
+  // O caso real: o relatório saiu de manhã com o botão de um centro; à
+  // noite, depois de um título novo do centro ter sido gerado (tela
+  // Motoristas), o botão foi tocado. Ele dá baixa no que o relatório MOSTROU.
+  const novoTitulo = () =>
+    seed("bills", [
+      bill("d5", { description: "Motorista Davi Rocha — Qpaozinho — 1 diária(s)", amount: 200, costCenterId: "rita", accountId: "cora" }),
+    ]);
+  const pay = (id: string, amount: number) =>
+    db.collection("bills").doc(id).update({ payments: [{ id: "x", date: TODAY, amount }] });
+  const tapData = (data: string) =>
+    post({ callback_query: { id: "cb1", data, from: { id: 111 }, message: { message_id: 1, chat: CHAT } } });
+
+  it("o relatório guarda o que cada botão mostrou; o botão leva só o relatório e o nº", async () => {
+    await say("/pagar hoje");
+    const [rep] = db.all<{ ownerId: string; chatId: string; picks: Array<{ items: Array<{ id: string }> }> }>("telegramReports");
+    expect(rep).toMatchObject({ ownerId: OWNER, chatId: "111" });
+    expect(rep.picks.map((p) => p.items.map((i) => i.id))).toEqual([["d1", "d2"], ["d3", "d4"], ["d3", "d1", "d2", "d4"]]);
+    expect(lastMessage().buttons.map((b) => b.data)).toEqual([0, 1, 2].map((i) => `r:${rep.id}:${i}`));
+  });
+
+  it("título gerado depois do relatório: não entra na baixa sem um toque", async () => {
+    await say("/pagar hoje");
+    novoTitulo();
+    await tap("Rita Chaves (2)");
+    const c = view();
+    expect(c).toContain("Mudou desde o relatório das");
+    expect(c).toContain("🆕 1 entrou depois · R$ 200,00");
+    expect(c).toContain("2 de 3 marcado(s) · R$ 996,00");
+    expect(card().buttons.map((b) => b.text)).toContain("✅ Confirmar 2 · R$ 996,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d1", "d2"]);
+  });
+
+  it("o título novo entra com um toque consciente", async () => {
+    await say("/pagar hoje");
+    novoTitulo();
+    await tap("Rita Chaves (2)");
+    await tap(/🆕/);
+    expect(view()).toContain("3 de 3 marcado(s) · R$ 1.196,00");
+    await tap("Confirmar");
+    expect(paid()).toEqual(["d1", "d2", "d5"]);
+  });
+
+  it("pago no app depois do relatório: avisa e fica de fora", async () => {
+    await say("/pagar hoje");
+    await pay("d1", 234);
+    await tap("Rita Chaves (2)");
+    expect(view()).toContain("✔️ 1 já foi quitado ou excluído: ficou de fora");
+    expect(view()).toContain("Bruno Lima");
+    expect(view()).not.toContain("Ana Souza");
+    await tap("Confirmar");
+    expect(getBill("d2").payments).toHaveLength(1);
+  });
+
+  it("todos os do botão já pagos: avisa, sem resumo", async () => {
+    await say("/pagar hoje");
+    await pay("d3", 273);
+    await pay("d4", 85);
+    await tap("Piaccere Pizzaria (2)");
+    expect(alerts().at(-1)).toContain("já foram quitados ou excluídos");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
+  });
+
+  it("botão de um relatório de antes desta versão: manda o atualizado, sem dar baixa", async () => {
+    await tapData(`n:p:${TODAY}:${TODAY}:rita`);
+    expect(alerts().at(-1)).toContain("antes de uma atualização");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
+    expect(paid()).toEqual([]);
+    expect(lastMessage().buttons.map((b) => b.text)).toContain("✅ Rita Chaves (2) · R$ 996,00");
+    expect(lastMessage().buttons.every((b) => b.data.startsWith("r:"))).toBe(true);
+
+    await tapData("n:p:late");
+    expect(lastMessage().buttons.map((b) => b.text)).toContain("🔴 Dar baixa: atrasados (1) · R$ 500,00");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
+  });
+
+  it("relatório de outro dono ou de outro chat não abre", async () => {
+    const picks = [{ text: "x", billKind: "payable", start: TODAY, end: TODAY, center: null, items: [{ id: "d1", open: 234, due: TODAY }] }];
+    db.seed("telegramReports", "deOutroDono", { ownerId: "intruso", chatId: "111", createdAt: Date.now(), picks });
+    db.seed("telegramReports", "deOutroChat", { ownerId: OWNER, chatId: "222", createdAt: Date.now(), picks });
+    await tapData("r:deOutroDono:0");
+    expect(alerts().at(-1)).toContain("outro chat");
+    await tapData("r:deOutroChat:0");
+    expect(alerts().at(-1)).toContain("outro chat");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
+  });
+
+  it("a limpeza diária apaga os relatórios antigos; o botão deles pede o atualizado", async () => {
+    await say("/pagar hoje");
+    await say("/contas");
+    expect(db.all("telegramReports")).toHaveLength(2);
+    const [old] = db.all<{ createdAt: number }>("telegramReports");
+    const { id, ...data } = old;
+    db.seed("telegramReports", id, { ...data, createdAt: Date.now() - 8 * 24 * 60 * 60_000 });
+    expect(await cleanupReports()).toBe(1);
+    expect(await cleanupReports()).toBe(0);
+    expect(db.all("telegramReports")).toHaveLength(1);
+    await tapData(`r:${id}:0`);
+    expect(alerts().at(-1)).toContain("antigo");
+    expect(db.all("telegramDrafts")).toHaveLength(0);
   });
 
   it("centro sem nada em aberto: avisa e não cria resumo", async () => {

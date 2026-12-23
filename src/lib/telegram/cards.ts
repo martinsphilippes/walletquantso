@@ -6,9 +6,9 @@
 // draft.ts. Aqui só se decide o que aparece na tela.
 
 import { brl } from "@/lib/br/money";
+import { dateBr, timeBr } from "@/lib/br/date";
 import { computeFee, feeAccountFor, linkedChargesFor } from "@/lib/fees/fee";
 import { remaining } from "@/lib/bills/status";
-import { costCenterOfBill } from "@/lib/reports/day-telegram";
 import type { Account, Bill, BillKind, Category, Contact, CostCenter } from "@/types";
 import {
   accountScope,
@@ -17,7 +17,9 @@ import {
   type DraftData,
   type EntryData,
   type PlanLine,
+  type ReportDiff,
   type SettleData,
+  type SettleItem,
 } from "./draft";
 
 export interface Button {
@@ -44,7 +46,7 @@ export function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+export const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 const ddmm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 const ddmmyyyy = (iso: string) => `${ddmm(iso)}/${iso.slice(0, 4)}`;
 
@@ -72,8 +74,14 @@ export function cb(draftId: string, op: string, arg?: string): string {
 export type Callback =
   | { kind: "draft"; draftId: string; op: string; arg: string }
   /**
-   * Botão de um relatório: abre a baixa dos títulos de um vencimento — de
-   * todos, ou só dos de um centro de custo (`costCenterId`; "" = sem centro).
+   * Botão "dar baixa" de um relatório: os títulos que ESSE relatório mostrou
+   * nesse botão, guardados em telegramReports/{reportId} (ver report-picks.ts).
+   */
+  | { kind: "report"; reportId: string; index: number }
+  /**
+   * Botão de um relatório mandado antes dos botões fiéis: levava só o
+   * vencimento (e o centro de custo, "" = sem centro). Não dá mais baixa —
+   * o robô manda o relatório atualizado.
    */
   | {
       kind: "open";
@@ -83,11 +91,21 @@ export type Callback =
     };
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Id de documento do Firestore (sem "/", que mudaria o caminho lido). */
+const DOC_ID_RE = /^[A-Za-z0-9]{1,40}$/;
+
+/** Botão "dar baixa" de um relatório: "r:<relatório>:<nº do botão>". */
+export function reportCallback(reportId: string, index: number): string {
+  return `r:${reportId}:${index}`;
+}
 
 export function parseCallback(data: string): Callback | null {
   const parts = data.split(":");
   if (parts[0] === "d" && parts.length >= 3 && parts[1]) {
     return { kind: "draft", draftId: parts[1], op: parts[2], arg: parts.slice(3).join(":") };
+  }
+  if (parts[0] === "r" && parts.length === 3 && DOC_ID_RE.test(parts[1]) && /^\d{1,2}$/.test(parts[2])) {
+    return { kind: "report", reportId: parts[1], index: Number(parts[2]) };
   }
   if (parts[0] === "n" && (parts[1] === "p" || parts[1] === "r")) {
     const billKind: BillKind = parts[1] === "p" ? "payable" : "receivable";
@@ -99,97 +117,6 @@ export function parseCallback(data: string): Callback | null {
     }
   }
   return null;
-}
-
-/**
- * Botão "dar baixa" de um relatório: um vencimento (todos os títulos, ou só
- * os de um centro de custo — "" = sem centro) ou os atrasados.
- */
-export function openCallback(
-  billKind: BillKind,
-  range: { start: string; end: string } | "overdue",
-  costCenterId?: string,
-): string {
-  const k = billKind === "payable" ? "p" : "r";
-  if (range === "overdue") return `n:${k}:late`;
-  const center = costCenterId === undefined ? "" : `:${costCenterId || "-"}`;
-  return `n:${k}:${range.start}:${range.end}${center}`;
-}
-
-/**
- * Botões no fim do relatório diário de contas a pagar: dar baixa nos que
- * vencem hoje e nos atrasados. Sem títulos nessas situações, sem botões.
- */
-export function payablesReportButtons(bills: Bill[], today: string): Button[][] {
-  const open = bills.filter((b) => b.kind === "payable" && remaining(b) > 0);
-  const dueToday = open.filter((b) => b.dueDate === today);
-  const late = open.filter((b) => b.dueDate < today);
-  const sum = (list: Bill[]) => list.reduce((s, b) => s + remaining(b), 0);
-  const rows: Button[][] = [];
-  if (dueToday.length > 0) {
-    rows.push([
-      {
-        text: `✅ Dar baixa: vencem hoje (${dueToday.length}) · ${brl(sum(dueToday))}`,
-        data: openCallback("payable", { start: today, end: today }),
-      },
-    ]);
-  }
-  if (late.length > 0) {
-    rows.push([
-      { text: `🔴 Dar baixa: atrasados (${late.length}) · ${brl(sum(late))}`, data: openCallback("payable", "overdue") },
-    ]);
-  }
-  return rows;
-}
-
-/** Grupos do relatório com botão próprio (os demais ficam no "todos"). */
-const MAX_GROUP_BUTTONS = 8;
-
-/**
- * Botões no fim de "/pagar <data>" e "/receber <data>". Com títulos de mais
- * de um centro de custo, um botão por centro — os mesmos grupos e a mesma
- * ordem do relatório — e um para todos: dar baixa num grupo é um toque.
- */
-export function dayReportButtons(
-  billKind: BillKind,
-  bills: Bill[],
-  range: { start: string; end: string },
-  groups?: { categories: Category[]; costCenters: CostCenter[] },
-): Button[][] {
-  const open = bills.filter(
-    (b) => b.kind === billKind && remaining(b) > 0 && b.dueDate >= range.start && b.dueDate <= range.end,
-  );
-  if (open.length === 0) return [];
-  const sum = (list: Bill[]) => list.reduce((s, b) => s + remaining(b), 0);
-  if (!groups) return [[{ text: `✅ Dar baixa nestes ${open.length} título(s)`, data: openCallback(billKind, range) }]];
-
-  const byCat = new Map(groups.categories.filter((c) => c.id).map((c) => [c.id!, c]));
-  const names = new Map(groups.costCenters.map((c) => [c.id!, c.name]));
-  const byCenter = new Map<string, Bill[]>();
-  for (const b of open) {
-    const key = costCenterOfBill(b, byCat) ?? "";
-    byCenter.set(key, [...(byCenter.get(key) ?? []), b]);
-  }
-  if (byCenter.size <= 1) {
-    return [[{ text: `✅ Dar baixa nestes ${open.length} título(s) · ${brl(sum(open))}`, data: openCallback(billKind, range) }]];
-  }
-  // Maior subtotal primeiro; "Sem centro de custo" por último (como no relatório).
-  const ordered = [...byCenter.entries()]
-    .map(([key, list]) => ({
-      key,
-      list,
-      total: sum(list),
-      name: key ? (names.get(key) ?? "Centro removido") : "Sem centro de custo",
-    }))
-    .sort((a, b) =>
-      a.key === "" ? 1 : b.key === "" ? -1 : b.total - a.total || a.name.localeCompare(b.name, "pt-BR"),
-    );
-  return [
-    ...ordered.slice(0, MAX_GROUP_BUTTONS).map((g) => [
-      { text: `✅ ${cut(g.name, 26)} (${g.list.length}) · ${brl(g.total)}`, data: openCallback(billKind, range, g.key) },
-    ]),
-    [{ text: `✅ Todos (${open.length}) · ${brl(sum(open))}`, data: openCallback(billKind, range) }],
-  ];
 }
 
 // ── Peças comuns ───────────────────────────────────────────────────────────
@@ -383,16 +310,47 @@ const settleTitle = (kind: BillKind, many: boolean) =>
 /** Folga sob o limite de 4096 caracteres por mensagem do Telegram. */
 const MAX_TEXT = 3800;
 
+/** Marca de um título que veio de um relatório, mas não como ele mostrou. */
+const TAG_ICON: Record<NonNullable<SettleItem["tag"]>, string> = { new: "🆕 ", changed: "✏️ " };
+
 /**
- * Uma linha do resumo. `compact`: lista longa — nome mais curto, sem o
- * contato, e a conta só quando falta (para a mensagem caber no Telegram).
+ * Aviso no topo do resumo aberto por um botão de relatório, quando algo
+ * mudou entre o relatório e o toque. Sem mudança, nada: o resumo bate com o
+ * texto do botão.
+ */
+function reportLines(r: ReportDiff, today: string): string[] {
+  if (r.added + r.changed + r.gone === 0) return [];
+  const at = new Date(r.at);
+  const day = dateBr(at);
+  const when = day === today ? `das ${timeBr(at)}` : `de ${ddmm(day)} às ${timeBr(at)}`;
+  const out = [`⚠️ <b>Mudou desde o relatório ${when}</b> (${r.count} título(s) · ${brl(r.total)}):`];
+  if (r.added > 0) {
+    out.push(`🆕 ${r.added === 1 ? "1 entrou depois" : `${r.added} entraram depois`} · ${brl(r.addedTotal)}`);
+  }
+  if (r.changed > 0) out.push(`✏️ ${r.changed === 1 ? "1 mudou" : `${r.changed} mudaram`} de valor, vencimento ou centro`);
+  if (r.gone > 0) {
+    out.push(
+      r.gone === 1
+        ? "✔️ 1 já foi quitado ou excluído: ficou de fora"
+        : `✔️ ${r.gone} já foram quitados ou excluídos: ficaram de fora`,
+    );
+  }
+  if (r.added + r.changed > 0) out.push("<i>Novos e alterados vêm desmarcados: confira e toque para incluir.</i>");
+  return out;
+}
+
+/**
+ * Uma linha do resumo. `plain`: um título só, sem caixinha. `compact`: lista
+ * longa — nome mais curto, sem o contato, e a conta só quando falta (para a
+ * mensagem caber no Telegram).
  */
 function planLineText(
   l: PlanLine,
   lk: Lookups,
   contactName: Map<string, string>,
-  single: boolean,
+  plain: boolean,
   compact: boolean,
+  tag?: SettleItem["tag"],
 ): string {
   if (!l.bill) return "🚫 <i>título excluído</i>";
   const who = !compact && l.bill.contactId ? contactName.get(l.bill.contactId) : null;
@@ -402,9 +360,10 @@ function planLineText(
   if (l.state === "paid") return `✔️ <s>${name}</s> — já quitado`;
   const late = l.bill.dueDate < lk.today;
   const account = l.accountId ? lk.accounts.find((a) => a.id === l.accountId)?.name : null;
-  const mark = single ? "•" : l.on ? "✅" : "⬜";
+  const mark = plain ? "•" : l.on ? "✅" : "⬜";
   const where = account ? (compact ? "" : ` · ${esc(cut(account, 20))}`) : " · ⚠️ sem conta";
-  return `${mark} ${name} — <b>${brl(l.open)}</b> · ${late ? "🔴 " : ""}vence ${ddmm(l.bill.dueDate)}${where}`;
+  const icon = tag ? TAG_ICON[tag] : "";
+  return `${mark} ${icon}${name} — <b>${brl(l.open)}</b> · ${late ? "🔴 " : ""}vence ${ddmm(l.bill.dueDate)}${where}`;
 }
 
 /**
@@ -424,6 +383,10 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
   const selected = planSelected(plan);
   const total = selected.reduce((s, l) => s + l.pay, 0);
   const single = data.items.length === 1;
+  // Um título só vem marcado e dispensa caixinha — a não ser que tenha vindo
+  // de um relatório e mudado desde então: aí vem desmarcado e precisa do botão.
+  const toggles = !single || !!data.items[0]?.tag;
+  const tagOf = new Map(data.items.map((it) => [it.id, it.tag]));
   const contactName = new Map(lk.contacts.map((c) => [c.id!, c.name]));
   const payWord = data.billKind === "payable" ? "Pagamento" : "Recebimento";
 
@@ -431,16 +394,20 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
   if (!single || data.group) lines.push(`<i>${esc(data.title)}</i>`);
   if (data.fuzzy) lines.push("<i>Não achei esse nome exato; estes são os mais parecidos.</i>");
   if (data.note) lines.push(`⚠️ <i>${esc(data.note)}</i>`);
-  if (!single) {
+  if (data.report) lines.push(...reportLines(data.report, lk.today));
+  if (toggles) {
     lines.push(`${selected.length} de ${plan.length} marcado(s) · <b>${brl(total)}</b>`);
     if (data.found && data.found > plan.length) {
       lines.push(`<i>Mostrando ${plan.length} de ${data.found}: use um período menor ou o nome do título.</i>`);
     }
   }
   lines.push("");
-  const detailed = plan.map((l) => planLineText(l, lk, contactName, single, false));
-  const fits = detailed.reduce((n, t) => n + t.length + 1, 0) < MAX_TEXT - 600;
-  lines.push(...(fits ? detailed : plan.map((l) => planLineText(l, lk, contactName, single, true))));
+  const line = (l: PlanLine, compact: boolean) => planLineText(l, lk, contactName, !toggles, compact, tagOf.get(l.id));
+  const detailed = plan.map((l) => line(l, false));
+  // Folga para o rodapé (data, conta, avisos), depois do que já foi escrito.
+  const used = lines.reduce((n, t) => n + t.length + 1, 0);
+  const fits = used + detailed.reduce((n, t) => n + t.length + 1, 0) < MAX_TEXT - 450;
+  lines.push(...(fits ? detailed : plan.map((l) => line(l, true))));
   lines.push("");
 
   // Valor digitado só vale com um título marcado.
@@ -510,13 +477,17 @@ function settleCard(id: string, data: SettleData, view: string, lk: Lookups, bil
         },
       ]);
     }
-    if (!single) {
+    if (toggles) {
       const lead = commonLead(plan.map((l) => l.bill?.description ?? ""));
       plan.forEach((l, i) => {
         if (!l.bill || l.state === "paid") return;
         const name = l.bill.description.split(/\s+/).slice(lead).join(" ");
+        const tag = tagOf.get(l.id);
         keyboard.push([
-          { text: `${l.on ? "✅" : "⬜"} ${cut(name, 30)} · ${brl(l.open)}`, data: cb(id, "g", String(i)) },
+          {
+            text: `${l.on ? "✅" : "⬜"} ${tag ? TAG_ICON[tag] : ""}${cut(name, tag ? 28 : 30)} · ${brl(l.open)}`,
+            data: cb(id, "g", String(i)),
+          },
         ]);
       });
       if (plan.length > 2) {

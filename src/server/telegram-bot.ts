@@ -19,9 +19,11 @@ import {
   editMessage,
   helpText,
   isPrivateChat,
+  REPORTS,
   saveSettings,
   sendDayBills,
   sendMessage,
+  sendReports,
   type TelegramSettings,
 } from "./telegram";
 import { menuPlaceholder } from "@/lib/telegram/menu";
@@ -37,6 +39,7 @@ import {
   parseCallback,
   renderDraft,
   settleDoneCard,
+  type Callback,
   type Card,
   type EntryDone,
   type Lookups,
@@ -61,8 +64,8 @@ import {
   settleFromEntry,
   type EntryMemory,
   type OwnerData,
-  settleForRange,
 } from "@/lib/telegram/resolve";
+import { settleFromPick, type ReportDoc } from "@/lib/telegram/report-picks";
 import type { Account, Bill, BillKind, Category, Contact, CostCenter, Transaction } from "@/types";
 
 const DRAFTS = "telegramDrafts";
@@ -428,29 +431,62 @@ export async function openBillByCode(s: TelegramSettings, code: string): Promise
 // ── Toque em botão ─────────────────────────────────────────────────────────
 
 /**
- * Abre a baixa dos títulos de um vencimento (botão de um relatório) — de
- * todos, ou só dos de um centro de custo ("" = sem centro).
+ * Botão "dar baixa" de um relatório: abre o resumo com os títulos que ESSE
+ * relatório mostrou nesse botão. O que mudou desde então (entrou depois,
+ * mudou de valor/vencimento/centro, foi quitado) vem avisado e desmarcado.
  */
-async function openFromReport(
-  s: TelegramSettings,
-  billKind: BillKind,
-  range: { start: string; end: string } | "overdue",
-  callbackId: string,
-  costCenterId?: string,
-): Promise<void> {
-  const byCenter = costCenterId !== undefined;
+async function openReportPick(s: TelegramSettings, reportId: string, index: number, callbackId: string): Promise<void> {
+  const snap = await getAdminDb().collection(REPORTS).doc(reportId).get();
+  const report = snap.exists ? (snap.data() as ReportDoc) : null;
+  if (!report) {
+    await answerCallback(
+      callbackId,
+      "Este relatório é antigo (mais de 7 dias). Mande /contas ou /pagar hoje para ver o atualizado.",
+      true,
+    );
+    return;
+  }
+  if (report.ownerId !== s.ownerId || report.chatId !== s.chatId) {
+    await answerCallback(callbackId, "Este relatório é de outro chat.", true);
+    return;
+  }
+  const pick = report.picks[index];
+  if (!pick) {
+    await answerCallback(callbackId, "Botão inválido.");
+    return;
+  }
+  const byCenter = pick.center !== null;
   const [bills, categories, costCenters] = await Promise.all([
     list<Bill>("bills", s.ownerId, true),
     byCenter ? list<Category>("categories", s.ownerId) : Promise.resolve([] as Category[]),
     byCenter ? list<CostCenter>("costCenters", s.ownerId) : Promise.resolve([] as CostCenter[]),
   ]);
-  const r = settleForRange({ bills, categories, costCenters }, billKind, range, todayBr(), { pick: true, costCenterId });
+  const r = settleFromPick(pick, { bills, categories, costCenters }, todayBr(), report.createdAt);
   if (r.kind !== "settle") {
-    await answerCallback(callbackId, "Não há mais título em aberto nesse vencimento.", true);
+    await answerCallback(callbackId, "Nada mais em aberto aqui: os títulos deste botão já foram quitados ou excluídos.", true);
     return;
   }
   await answerCallback(callbackId);
   await createDraft(s.ownerId, s.chatId!, r.data, new Map(bills.filter((b) => b.id).map((b) => [b.id!, b])));
+}
+
+/**
+ * Botão de um relatório mandado antes dos botões fiéis: ele só sabia o
+ * vencimento, não quais títulos o relatório mostrou. Em vez de dar baixa às
+ * cegas, manda o relatório atualizado — com os botões novos.
+ */
+async function legacyReportButton(
+  s: TelegramSettings,
+  c: Extract<Callback, { kind: "open" }>,
+  callbackId: string,
+): Promise<void> {
+  await answerCallback(
+    callbackId,
+    "Este relatório é de antes de uma atualização do robô. Mandei o atualizado logo abaixo: use os botões dele.",
+    true,
+  );
+  if (c.range === "overdue") await sendReports(s.ownerId, "payables");
+  else await sendDayBills(s.ownerId, c.billKind, c.range);
 }
 
 function accountName(accounts: Account[], id: string | null | undefined): string {
@@ -665,8 +701,12 @@ export async function handleCallback(
     await answerCallback(cq.id, "Botão inválido.");
     return;
   }
+  if (parsed.kind === "report") {
+    await openReportPick(s, parsed.reportId, parsed.index, cq.id);
+    return;
+  }
   if (parsed.kind === "open") {
-    await openFromReport(s, parsed.billKind, parsed.range, cq.id, parsed.costCenterId);
+    await legacyReportButton(s, parsed, cq.id);
     return;
   }
 

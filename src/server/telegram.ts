@@ -11,7 +11,14 @@ import { buildPayablesMessages } from "@/lib/reports/payables-telegram";
 import { buildExpensesMessages } from "@/lib/reports/expenses-telegram";
 import { buildCostCenterDetailMessages, buildCostCentersMessages } from "@/lib/reports/costcenters-telegram";
 import { buildDayBillsMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
-import { dayReportButtons, esc, payablesReportButtons, type Button } from "@/lib/telegram/cards";
+import { esc, type Button } from "@/lib/telegram/cards";
+import {
+  dayReportPicks,
+  payablesReportPicks,
+  pickButtons,
+  type ReportDoc,
+  type ReportPick,
+} from "@/lib/telegram/report-picks";
 import type { AskField } from "@/lib/telegram/draft";
 import { menuMarkup } from "@/lib/telegram/menu";
 import { todayBr } from "@/lib/br/date";
@@ -38,6 +45,10 @@ export interface TelegramSettings {
 }
 
 const COLLECTION = "telegramSettings";
+/** Botões de baixa de cada relatório enviado: os títulos que cada um mostrou. */
+export const REPORTS = "telegramReports";
+/** Botões de relatório valem por isto (depois, o robô pede o relatório atualizado). */
+const REPORT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 function token(): string {
   const t = process.env.TELEGRAM_BOT_TOKEN;
@@ -170,8 +181,8 @@ export function helpWrite(centers: string[] = []): string {
     "• <code>Fulano recebido</code> — baixa em conta a receber",
     "• Nos relatórios (/contas, /pagar), o <code>/baixa_…</code> no fim de cada linha dá baixa só naquela conta",
     c1
-      ? "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa"
-      : "• No <code>/pagar hoje</code>, um botão dá baixa direto do relatório",
+      ? "• No <code>/pagar hoje</code>, cada centro de custo tem um botão de baixa — só para as contas que aparecem no relatório"
+      : "• No <code>/pagar hoje</code>, um botão dá baixa direto do relatório — só nas contas que aparecem nele",
     "",
     "<b>Lançar despesa ou receita</b>",
     "• <code>35,90 almoço nubank</code> — despesa",
@@ -307,14 +318,45 @@ export async function ownerByChat(chatId: string): Promise<TelegramSettings | nu
 }
 
 /**
+ * Guarda o que cada botão "dar baixa" de um relatório mostrou e devolve os
+ * botões ("r:<relatório>:<nº>"). O toque dá baixa NESSES títulos — não no que
+ * houver no vencimento na hora do toque (ver report-picks.ts).
+ */
+async function reportButtons(ownerId: string, chatId: string, picks: ReportPick[]): Promise<Button[][]> {
+  if (picks.length === 0) return [];
+  const ref = getAdminDb().collection(REPORTS).doc();
+  try {
+    await ref.set({ ownerId, chatId, createdAt: Date.now(), picks } satisfies ReportDoc);
+  } catch (err) {
+    // O relatório é o principal: sem a lista guardada, ele vai sem os botões
+    // (o /baixa_… de cada linha continua valendo) em vez de não ir.
+    console.error("telegramReports: não deu para guardar os botões do relatório", err);
+    return [];
+  }
+  return pickButtons(ref.id, picks);
+}
+
+/** Apaga os botões de relatórios antigos (chamado pelo agendamento diário). */
+export async function cleanupReports(): Promise<number> {
+  const db = getAdminDb();
+  const snap = await db.collection(REPORTS).where("createdAt", "<", Date.now() - REPORT_KEEP_MS).limit(300).get();
+  if (snap.empty) return 0;
+  const batch = db.batch();
+  for (const d of snap.docs) batch.delete(d.ref);
+  await batch.commit();
+  return snap.size;
+}
+
+/**
  * Monta o relatório "contas a pagar por conta" do dono com o Admin SDK.
- * `buttons`: dar baixa nos que vencem hoje e nos atrasados (vai na última
- * mensagem do relatório). `links`: o /baixa_… de cada linha (chat privado).
+ * `picks`: dar baixa nos que vencem hoje e nos atrasados (os botões vão na
+ * última mensagem do relatório). `links`: o /baixa_… de cada linha (chat
+ * privado).
  */
 export async function payablesReport(
   ownerId: string,
   links = false,
-): Promise<{ messages: string[]; buttons: Button[][] }> {
+): Promise<{ messages: string[]; picks: ReportPick[] }> {
   const db = getAdminDb();
   const [billsSnap, accountsSnap] = await Promise.all([
     db.collection("bills").where("ownerId", "==", ownerId).get(),
@@ -325,7 +367,7 @@ export async function payablesReport(
   const today = todayBr();
   return {
     messages: buildPayablesMessages(bills, accounts, today, { links }),
-    buttons: payablesReportButtons(bills, today),
+    picks: payablesReportPicks(bills, today),
   };
 }
 
@@ -410,7 +452,9 @@ export async function sendDayBills(
     links: isPrivateChat(s.chatId),
   });
   // O botão de baixa vai na última mensagem da lista (só no chat privado).
-  const buttons = isPrivateChat(s.chatId) ? dayReportButtons(kind, bills, range, { categories: cats, costCenters: ccs }) : [];
+  const buttons = isPrivateChat(s.chatId)
+    ? await reportButtons(ownerId, s.chatId, dayReportPicks(kind, bills, range, { categories: cats, costCenters: ccs }))
+    : [];
   for (let i = 0; i < messages.length; i++) {
     await sendMessage(s.chatId, messages[i], i === messages.length - 1 ? buttons : undefined);
   }
@@ -426,7 +470,7 @@ export async function sendReports(ownerId: string, kind: ReportKind = "all"): Pr
   const messages: Array<{ html: string; buttons?: Button[][] }> = [];
   if (kind === "payables" || kind === "all") {
     const report = await payablesReport(ownerId, isPrivateChat(s.chatId));
-    const buttons = isPrivateChat(s.chatId) ? report.buttons : [];
+    const buttons = isPrivateChat(s.chatId) ? await reportButtons(ownerId, s.chatId, report.picks) : [];
     report.messages.forEach((html, i) =>
       messages.push({ html, buttons: i === report.messages.length - 1 ? buttons : undefined }),
     );

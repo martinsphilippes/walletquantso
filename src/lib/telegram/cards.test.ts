@@ -1,10 +1,7 @@
 // Botões e textos: o que o Telegram aceita (tamanhos) e o que o dono lê.
 
 import { describe, expect, it } from "vitest";
-import {
-  cb, dateLabel, dayReportButtons, esc, openCallback, parseCallback, payablesReportButtons, renderDraft, settleDoneCard,
-  type Lookups,
-} from "./cards";
+import { cb, dateLabel, esc, parseCallback, reportCallback, renderDraft, settleDoneCard, type Lookups } from "./cards";
 import type { EntryData, SettleData } from "./draft";
 import type { Account, Bill, Category, CostCenter } from "@/types";
 
@@ -29,7 +26,7 @@ const entry = (extra: Partial<EntryData> = {}): EntryData => ({
   kind: "entry", type: "expense", amount: 35.9, description: "almoço", date: TODAY, accountId: fid(1),
   categoryId: null, costCenterId: null, similarBillId: null, learned: false, ...extra,
 });
-const plain = (t: string) => t.replace(/[  ]/g, " ");
+const plain = (t: string) => t.replace(/[\u00a0\u202f]/g, " ");
 const labels = (kb: Array<Array<{ text: string }>>) => kb.flat().map((b) => plain(b.text));
 const sizes = (kb: Array<Array<{ data: string }>>) => kb.flat().map((b) => Buffer.byteLength(b.data));
 
@@ -37,77 +34,96 @@ describe("callback_data", () => {
   it("vai e volta, inclusive argumento com ':'", () => {
     expect(parseCallback(cb(DRAFT, "ok"))).toEqual({ kind: "draft", draftId: DRAFT, op: "ok", arg: "" });
     expect(parseCallback(cb(DRAFT, "v", "cat:abc:2"))).toEqual({ kind: "draft", draftId: DRAFT, op: "v", arg: "cat:abc:2" });
-    expect(parseCallback(openCallback("payable", "overdue"))).toEqual({ kind: "open", billKind: "payable", range: "overdue" });
-    expect(parseCallback(openCallback("receivable", { start: "2026-12-01", end: "2026-12-05" }))).toEqual({
+  });
+
+  it("botão de relatório: o relatório guardado e o nº do botão, dentro dos 64 bytes", () => {
+    const data = reportCallback(fid(7), 12);
+    expect(parseCallback(data)).toEqual({ kind: "report", reportId: fid(7), index: 12 });
+    expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
+  });
+
+  it("botão de relatório antigo (só o vencimento) ainda é reconhecido", () => {
+    expect(parseCallback("n:p:late")).toEqual({ kind: "open", billKind: "payable", range: "overdue" });
+    expect(parseCallback("n:r:2026-12-01:2026-12-05")).toEqual({
       kind: "open", billKind: "receivable", range: { start: "2026-12-01", end: "2026-12-05" },
     });
+    expect(parseCallback(`n:p:2026-12-01:2026-12-01:${fid(3)}`)).toEqual({
+      kind: "open", billKind: "payable", range: { start: "2026-12-01", end: "2026-12-01" }, costCenterId: fid(3),
+    });
+    expect(parseCallback("n:p:2026-12-01:2026-12-01:-")).toMatchObject({ costCenterId: "" });
   });
 
   it("recusa o que não é botão do robô", () => {
-    for (const bad of ["", "x", "d:", "d::ok", "n:p", "n:p:hoje:amanha", "n:z:late", "n:p:2026-12-01"]) {
-      expect(parseCallback(bad)).toBeNull();
-    }
-  });
-});
-
-describe("botões dos relatórios", () => {
-  const bills = [
-    bill("a", { amount: 100 }),
-    bill("b", { amount: 50, dueDate: "2026-12-01" }),
-    bill("c", { amount: 70, dueDate: "2026-12-02" }),
-    bill("pago", { payments: [{ id: "p", date: TODAY, amount: 100 }] }),
-    bill("rec", { kind: "receivable" }),
-    bill("fut", { dueDate: "2026-12-30" }),
-  ];
-
-  it("contas a pagar: um botão para hoje e outro para os atrasados, com quantidade e total", () => {
-    const rows = payablesReportButtons(bills, TODAY);
-    expect(labels(rows)).toEqual(["✅ Dar baixa: vencem hoje (1) · R$ 100,00", "🔴 Dar baixa: atrasados (2) · R$ 120,00"]);
-    expect(payablesReportButtons([bill("fut", { dueDate: "2026-12-30" })], TODAY)).toEqual([]);
-  });
-
-  it("/pagar e /receber: botão só quando há título em aberto no período", () => {
-    expect(labels(dayReportButtons("payable", bills, { start: "2026-12-01", end: "2026-12-02" }))).toEqual(["✅ Dar baixa nestes 2 título(s)"]);
-    expect(dayReportButtons("receivable", bills, { start: "2026-12-01", end: "2026-12-02" })).toEqual([]);
-  });
-});
-
-describe("botões do /pagar por centro de custo", () => {
-  const groups = {
-    costCenters: [
-      { id: fid(50), ownerId: "o", name: "Rita Chaves", createdAt: 0 },
-      { id: fid(51), ownerId: "o", name: "Piaccere Pizzaria", createdAt: 0 },
-    ] as CostCenter[],
-    categories: [category(fid(60), "Motoristas", { costCenterId: fid(51) })],
-  };
-  const range = { start: TODAY, end: TODAY };
-
-  it("um botão por centro (maior primeiro, sem centro por último) e um para todos", () => {
-    const bills = [
-      bill("a", { amount: 100, costCenterId: fid(50) }),
-      bill("b", { amount: 300, categoryId: fid(60) }),
-      bill("c", { amount: 999 }),
-      bill("amanha", { amount: 5, costCenterId: fid(50), dueDate: "2026-12-16" }),
+    const bad = [
+      "", "x", "d:", "d::ok", "n:p", "n:p:hoje:amanha", "n:z:late", "n:p:2026-12-01",
+      // Id com "/" leria outro caminho do banco; nº fora do formato.
+      "r:", "r:abc", "r:a/b:1", "r:abc:x", "r:abc:123", "r::1", "r:abc:1:2",
     ];
-    const rows = dayReportButtons("payable", bills, range, groups);
-    expect(labels(rows)).toEqual([
-      "✅ Piaccere Pizzaria (1) · R$ 300,00",
-      "✅ Rita Chaves (1) · R$ 100,00",
-      "✅ Sem centro de custo (1) · R$ 999,00",
-      "✅ Todos (3) · R$ 1.399,00",
-    ]);
-    expect(rows.flat().map((b) => parseCallback(b.data))).toEqual([
-      { kind: "open", billKind: "payable", range, costCenterId: fid(51) },
-      { kind: "open", billKind: "payable", range, costCenterId: fid(50) },
-      { kind: "open", billKind: "payable", range, costCenterId: "" },
-      { kind: "open", billKind: "payable", range },
-    ]);
-    expect(Math.max(...sizes(rows))).toBeLessThanOrEqual(64);
+    for (const b of bad) expect(parseCallback(b)).toBeNull();
+  });
+});
+
+describe("resumo aberto por um botão de relatório", () => {
+  const AT = Date.UTC(2026, 11, 15, 12, 6); // 09:06 em Brasília
+  const report = (extra: Partial<NonNullable<SettleData["report"]>> = {}) => ({
+    at: AT, count: 2, total: 300, added: 0, addedTotal: 0, changed: 0, gone: 0, ...extra,
+  });
+  const settle = (extra: Partial<SettleData> = {}): SettleData => ({
+    kind: "settle", billKind: "payable", title: "Padaria Central · vencem terça, 15/12/2026 (hoje)",
+    items: [{ id: "a", on: true }, { id: "b", on: true }],
+    payDate: TODAY, accountId: null, amount: null, mode: "auto", group: true, report: report(), ...extra,
+  });
+  const map = (...list: Bill[]) => new Map(list.map((b) => [b.id!, b]));
+  const bills = map(
+    bill("a", { description: "Motorista Ana — Loja — 2 diária(s)", amount: 100, accountId: fid(2) }),
+    bill("b", { description: "Motorista Bia — Loja — 3 diária(s)", amount: 200, accountId: fid(2) }),
+    bill("c", { description: "Motorista Caio — Loja — 1 diária(s)", amount: 200, accountId: fid(2) }),
+  );
+
+  it("igual ao relatório: nenhum aviso, o resumo bate com o botão", () => {
+    const c = renderDraft(DRAFT, settle(), "main", lookups(), bills);
+    expect(c.text).not.toContain("Mudou");
+    expect(plain(c.text)).toContain("2 de 2 marcado(s) · <b>R$ 300,00</b>");
   });
 
-  it("um centro só: um botão, com o total", () => {
-    const rows = dayReportButtons("payable", [bill("a", { costCenterId: fid(50) }), bill("b", { costCenterId: fid(50) })], range, groups);
-    expect(labels(rows)).toEqual(["✅ Dar baixa nestes 2 título(s) · R$ 200,00"]);
+  it("título novo: aviso com a hora do relatório, 🆕 na linha e no botão, desmarcado", () => {
+    const data = settle({
+      items: [{ id: "a", on: true }, { id: "b", on: true }, { id: "c", on: false, tag: "new" }],
+      report: report({ added: 1, addedTotal: 200 }),
+    });
+    const c = renderDraft(DRAFT, data, "main", lookups(), bills);
+    const text = plain(c.text);
+    expect(text).toContain("⚠️ <b>Mudou desde o relatório das 09:06</b> (2 título(s) · R$ 300,00):");
+    expect(text).toContain("🆕 1 entrou depois · R$ 200,00");
+    expect(text).toContain("vêm desmarcados");
+    expect(text).toContain("⬜ 🆕 Motorista Caio");
+    expect(text).toContain("2 de 3 marcado(s) · <b>R$ 300,00</b>");
+    expect(labels(c.keyboard)).toContain("✅ Confirmar 2 · R$ 300,00");
+    expect(labels(c.keyboard)).toContain("⬜ 🆕 Caio — Loja — 1 diária(s) · R$ 200,00");
+  });
+
+  it("alterado e quitado: ✏️ desmarcado; o quitado só é contado; relatório de outro dia mostra a data", () => {
+    const data = settle({
+      items: [{ id: "a", on: true }, { id: "b", on: false, tag: "changed" }],
+      report: report({ at: AT - 86_400_000, count: 3, total: 500, changed: 1, gone: 1 }),
+    });
+    const text = plain(renderDraft(DRAFT, data, "main", lookups(), bills).text);
+    expect(text).toContain("Mudou desde o relatório de 14/12 às 09:06</b> (3 título(s) · R$ 500,00)");
+    expect(text).toContain("✏️ 1 mudou de valor, vencimento ou centro");
+    expect(text).toContain("✔️ 1 já foi quitado ou excluído: ficou de fora");
+    expect(text).toContain("⬜ ✏️ Motorista Bia");
+  });
+
+  it("um título só, que mudou: vem desmarcado e com botão para incluir", () => {
+    const data = settle({ items: [{ id: "b", on: false, tag: "changed" }], report: report({ count: 1, total: 150, changed: 1 }) });
+    const c = renderDraft(DRAFT, data, "main", lookups(), bills);
+    expect(plain(c.text)).toContain("0 de 1 marcado(s)");
+    expect(labels(c.keyboard).some((l) => l.startsWith("⬜ ✏️"))).toBe(true);
+    expect(labels(c.keyboard).some((l) => l.startsWith("✅ Confirmar"))).toBe(false);
+    // Marcado: o botão continua lá (dá para desmarcar) e o Confirmar aparece.
+    const on = renderDraft(DRAFT, { ...data, items: [{ id: "b", on: true, tag: "changed" }] }, "main", lookups(), bills);
+    expect(labels(on.keyboard)).toContain("✅ Confirmar baixa · R$ 200,00");
+    expect(labels(on.keyboard).some((l) => l.startsWith("✅ ✏️"))).toBe(true);
   });
 });
 

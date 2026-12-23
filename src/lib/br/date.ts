@@ -23,6 +23,18 @@ export function todayBr(): string {
   return dateBr(new Date());
 }
 
+const TIME_FMT = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Clock time (HH:MM) of an instant, in Brazil's timezone. */
+export function timeBr(d: Date = new Date()): string {
+  return TIME_FMT.format(d);
+}
+
 /** Current month (YYYY-MM) in Brazil. */
 export function currentMonthBr(): string {
   return todayBr().slice(0, 7);
