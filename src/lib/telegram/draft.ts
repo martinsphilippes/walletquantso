@@ -23,6 +23,31 @@ export interface SettleItem {
   id: string;
   /** Marcado para dar baixa. */
   on: boolean;
+  /**
+   * Veio de um botão de relatório, mas não como o relatório mostrou:
+   * "new" = entrou depois do relatório; "changed" = mudou de valor,
+   * vencimento ou centro. Vem desmarcado — incluir é um toque consciente.
+   */
+  tag?: "new" | "changed";
+}
+
+/**
+ * Botão de relatório: o que ele mostrava e o que mudou até o toque (para o
+ * aviso no topo do resumo).
+ */
+export interface ReportDiff {
+  /** Quando o relatório foi mandado (ms). */
+  at: number;
+  /** Títulos e total do botão, como o relatório mostrou. */
+  count: number;
+  total: number;
+  /** Entraram depois (mesmo centro e vencimento do botão). */
+  added: number;
+  addedTotal: number;
+  /** Mudaram de valor, vencimento ou centro. */
+  changed: number;
+  /** Quitados ou excluídos desde o relatório (ficam de fora). */
+  gone: number;
 }
 
 /** Baixa de um ou mais títulos (a pagar ou a receber). */
@@ -57,6 +82,8 @@ export interface SettleData {
    * grupo, de que dia — aparece mesmo quando só um título foi achado.
    */
   group?: boolean;
+  /** Veio de um botão de relatório: o que ele mostrava e o que mudou desde então. */
+  report?: ReportDiff;
 }
 
 /** Despesa ou receita nova. */

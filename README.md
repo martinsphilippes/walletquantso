@@ -184,6 +184,16 @@ Ficam marcados os do dia (o dito na frase ou hoje); sem nenhum nesse dia, os
 do último dia antes dele. No `/pagar <data>`, cada centro de custo ganha um
 botão de baixa próprio.
 
+**Botões de relatório fiéis ao relatório.** O botão "✅ Padaria Central (9) ·
+R$ 7.947,00" dá baixa exatamente naqueles 9 títulos: ao mandar o relatório, o
+servidor guarda a lista de cada botão (`telegramReports`), e o botão leva só o
+número do relatório. Se algo mudou até o toque, o resumo avisa no topo
+("Mudou desde o relatório das 09:06") e separa: título gerado depois no mesmo
+centro e vencimento (🆕) e título com valor, vencimento ou centro alterado
+(✏️) vêm **desmarcados** — incluir é um toque consciente; o que já foi quitado
+ou excluído fica de fora. Os botões valem por 7 dias; o de um relatório antigo
+pede (ou manda) o relatório atualizado em vez de dar baixa às cegas.
+
 No chat privado ficam **botões fixos** embaixo do campo de texto:
 **📋 A pagar hoje**, **📅 A pagar amanhã**, **📊 Resumo do dia** (o `/tudo`) e
 **❓ Ajuda** — tocar num deles é o mesmo que mandar o comando. Com o
@@ -220,8 +230,10 @@ Como funciona, e por quê:
 - **Rastro.** Toda gravação e todo desfazer vão para a auditoria (`auditLog`)
   com `via: "telegram"`.
 
-O robô guarda os resumos em `telegramDrafts` e as classificações aprendidas em
-`telegramMemory`, só pelo servidor (Admin SDK) — as regras do Firestore negam
+O robô guarda os resumos em `telegramDrafts`, os botões de baixa dos
+relatórios em `telegramReports` (apagados pelo agendamento diário depois de 7
+dias) e as classificações aprendidas em `telegramMemory`, só pelo servidor
+(Admin SDK) — as regras do Firestore negam
 o acesso do navegador a essas coleções e **não precisam ser republicadas**.
 
 ## Estrutura principal das pastas

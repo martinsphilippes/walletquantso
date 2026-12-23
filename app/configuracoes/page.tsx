@@ -109,7 +109,9 @@ function TelegramPanel() {
         robô responde com um <strong>resumo</strong>: você confere, ajusta conta, data e categoria pelos botões e
         toca em <strong>Confirmar</strong> — nada é gravado antes disso, e depois ainda dá para{" "}
         <strong>Desfazer</strong>. Os relatórios de contas a pagar chegam com botões de{" "}
-        <strong>Dar baixa</strong> — no <code>/pagar</code>, um por centro de custo. Embaixo do campo de texto
+        <strong>Dar baixa</strong> — no <code>/pagar</code>, um por centro de custo. Cada botão dá baixa
+        exatamente nos títulos que aquele relatório mostrou: o que mudou depois (conta nova, valor ou
+        vencimento alterado) aparece avisado e desmarcado no resumo. Embaixo do campo de texto
         ficam botões fixos (<em>A pagar hoje</em>, <em>A pagar amanhã</em>, <em>Resumo do dia</em> e{" "}
         <em>Ajuda</em>), e o <code>/ajuda</code> mostra exemplos com os seus próprios centros de custo. Nos
         relatórios, cada linha termina com um link <code>/baixa_…</code> que dá baixa só naquela conta. Só quem
