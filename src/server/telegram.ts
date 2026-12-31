@@ -10,7 +10,7 @@ import { getAdminDb } from "./firebase-admin";
 import { buildPayablesMessages } from "@/lib/reports/payables-telegram";
 import { buildExpensesMessages } from "@/lib/reports/expenses-telegram";
 import { buildCostCenterDetailMessages, buildCostCentersMessages } from "@/lib/reports/costcenters-telegram";
-import { buildDayBillsMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
+import { buildDayBillsMessages, buildWorkedDayMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
 import { esc, type Button } from "@/lib/telegram/cards";
 import {
   dayReportPicks,
@@ -22,7 +22,7 @@ import {
 import type { AskField } from "@/lib/telegram/draft";
 import { menuMarkup } from "@/lib/telegram/menu";
 import { todayBr } from "@/lib/br/date";
-import type { Account, Bill, Category, Contact, CostCenter, Transaction } from "@/types";
+import type { Account, Bill, Category, Contact, CostCenter, RideEntry, Transaction } from "@/types";
 
 export interface TelegramSettings {
   ownerId: string;
@@ -435,12 +435,14 @@ export async function sendDayBills(
     return 1;
   }
   const db = getAdminDb();
-  const [billsSnap, accountsSnap, contactsSnap, catSnap, ccSnap] = await Promise.all([
+  const [billsSnap, accountsSnap, contactsSnap, catSnap, ccSnap, ridesSnap] = await Promise.all([
     db.collection("bills").where("ownerId", "==", ownerId).get(),
     db.collection("accounts").where("ownerId", "==", ownerId).get(),
     db.collection("contacts").where("ownerId", "==", ownerId).get(),
     db.collection("categories").where("ownerId", "==", ownerId).get(),
     db.collection("costCenters").where("ownerId", "==", ownerId).get(),
+    // Só o "a pagar" tem dia trabalhado (os títulos da tela Motoristas).
+    kind === "payable" ? db.collection("rides").where("ownerId", "==", ownerId).get() : null,
   ]);
   const bills = billsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Bill);
   const accounts = accountsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Account);
@@ -448,17 +450,23 @@ export async function sendDayBills(
   const cats = catSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Category);
   const ccs = ccSnap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as CostCenter);
   // No chat privado (o que grava), cada linha leva o /baixa_… daquele título.
+  const links = isPrivateChat(s.chatId);
+  const rides = (ridesSnap?.docs ?? []).map((d) => ({ id: d.id, ...(d.data() as object) }) as RideEntry);
+  const worked = buildWorkedDayMessages(bills, rides, accounts, range, { links });
   const messages = buildDayBillsMessages(kind, bills, accounts, contacts, cats, ccs, range, today, {
-    links: isPrivateChat(s.chatId),
+    links,
+    workedBelow: worked.length > 0,
   });
-  // O botão de baixa vai na última mensagem da lista (só no chat privado).
+  // O botão de baixa vai na última mensagem do que VENCE no dia (só no chat
+  // privado); o trabalhado no dia vem depois, sem botão, para não confundir.
   const buttons = isPrivateChat(s.chatId)
     ? await reportButtons(ownerId, s.chatId, dayReportPicks(kind, bills, range, { categories: cats, costCenters: ccs }))
     : [];
   for (let i = 0; i < messages.length; i++) {
     await sendMessage(s.chatId, messages[i], i === messages.length - 1 ? buttons : undefined);
   }
-  return messages.length;
+  for (const m of worked) await sendMessage(s.chatId, m);
+  return messages.length + worked.length;
 }
 
 export type ReportKind = "payables" | "expenses" | "costcenters" | "all";

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { buildDayBillsMessages, parseDateArg, parseOneDate, describeRange } from "./day-telegram";
-import type { Account, Bill, Category, Contact, CostCenter } from "@/types";
+import { buildDayBillsMessages, buildWorkedDayMessages, parseDateArg, parseOneDate, describeRange } from "./day-telegram";
+import type { Account, Bill, Category, Contact, CostCenter, RideEntry } from "@/types";
 import { settleLink } from "@/lib/telegram/billcode";
 
 // 21/09/2026 é segunda-feira.
@@ -156,5 +156,56 @@ describe("buildDayBillsMessages com o link de baixa de cada linha", () => {
   it("sem pedir (grupo), as linhas ficam como antes", () => {
     const m = buildDayBillsMessages("payable", bills, accounts, contacts, categories, centers, day, TODAY).join("\n");
     expect(m).not.toContain("/baixa_");
+  });
+});
+
+describe("buildWorkedDayMessages: os títulos dos motoristas pelo dia trabalhado", () => {
+  const DAY = { start: "2026-12-31", end: "2026-12-31" };
+  const ride = (id: string, billId: string | null, date = "2026-12-31"): RideEntry => ({
+    id, ownerId: "o", driverId: "d", clientId: "q", date, diarias: 0, corridas: 0, notes: null, createdAt: 0, createdBy: "me", billId,
+  });
+  const due = (id: string, p: Partial<Bill> = {}) =>
+    bill({ id, description: `Motorista ${id}`, amount: 310, dueDate: "2027-01-05", accountId: "c", ...p });
+  const text = (bills: Bill[], rides: RideEntry[], range = DAY, links = false) =>
+    buildWorkedDayMessages(bills, rides, accounts, range, { links }).join("\n").replace(/\u00a0/g, " ");
+
+  it("mostra o que foi trabalhado no dia e vence em outra data, com o vencimento e a soma à parte", () => {
+    const m = text([due("Bia"), due("Ana", { amount: 260 })], [ride("r1", "Bia"), ride("r2", "Ana")]);
+    expect(m).toContain("🚚 Trabalhado em 31/12/2026, com outro vencimento");
+    expect(m).toContain("<b>R$ 570,00</b> · 2 título(s)");
+    expect(m).toContain("fora do total do dia");
+    expect(m).toContain("• Motorista Ana — <b>R$ 260,00</b> · vence 05/01/2027 <i>(Cora)</i>\n• Motorista Bia");
+  });
+  it("dois lançamentos no mesmo título contam uma vez só", () => {
+    expect(text([due("Ana")], [ride("r1", "Ana"), ride("r2", "Ana")])).toContain("<b>R$ 310,00</b> · 1 título(s)");
+  });
+  it("título que junta outros dias avisa que o valor é do título inteiro", () => {
+    const m = text([due("Ana")], [ride("r1", "Ana"), ride("r2", "Ana", "2026-12-30")]);
+    expect(m).toContain("inclui outros dias");
+    expect(text([due("Ana")], [ride("r1", "Ana")])).not.toContain("inclui outros dias");
+  });
+  it("pago em parte: vale só o que falta", () => {
+    const parcial = due("Ana", { payments: [{ id: "p", date: "2026-12-31", amount: 110 }] });
+    expect(text([parcial], [ride("r1", "Ana")])).toContain("<b>R$ 200,00</b> · 1 título(s)");
+  });
+  it("não repete o que vence no próprio dia, nem traz pago, sem título, de outro dia ou excluído", () => {
+    const quitado = due("Pago", { payments: [{ id: "p", date: "2026-12-31", amount: 310 }] });
+    const bills = [due("NoDia", { dueDate: "2026-12-31" }), quitado, due("Outro")];
+    const rides = [ride("1", "NoDia"), ride("2", "Pago"), ride("3", null), ride("4", "Outro", "2026-12-30"), ride("5", "sumiu")];
+    expect(buildWorkedDayMessages(bills, rides, accounts, DAY)).toEqual([]);
+  });
+  it("intervalo, e o /baixa_ de cada linha só quando pedido", () => {
+    const range = { start: "2026-12-30", end: "2026-12-31" };
+    const m = text([due("Ana")], [ride("r1", "Ana", "2026-12-30")], range, true);
+    expect(m).toContain("Trabalhado de 30/12/2026 a 31/12/2026");
+    expect(m).toContain(settleLink("Ana"));
+    expect(text([due("Ana")], [ride("r1", "Ana")])).not.toContain("/baixa_");
+  });
+  it("lista longa se divide em mensagens que o Telegram aceita, sem perder ninguém", () => {
+    const many = Array.from({ length: 120 }, (_, i) => due(`M${i}`));
+    const msgs = buildWorkedDayMessages(many, many.map((b, i) => ride(`r${i}`, b.id!)), accounts, DAY, { links: true });
+    expect(msgs.length).toBeGreaterThan(1);
+    for (const m of msgs) expect(m.length).toBeLessThanOrEqual(4096);
+    expect(msgs.join("\n").match(/• /g)).toHaveLength(120);
   });
 });
