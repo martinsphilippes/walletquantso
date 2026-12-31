@@ -26,6 +26,11 @@ import {
   buildManualRecord,
 } from "@/lib/ledger/records";
 import { paymentsWithNewDates, planDateChange } from "@/lib/transactions/date-change";
+import {
+  paymentsWithNewAccounts,
+  planAccountChange,
+  type KeepReason,
+} from "@/lib/transactions/account-change";
 import { setRidesBillState } from "./drivers";
 import { liveList } from "./live-store";
 import type { Account, Bill, BillPayment, Transaction, TransactionType } from "@/types";
@@ -86,13 +91,14 @@ async function syncLinkedPayments(
 }
 
 /**
- * Baixas de títulos feitas com lançamentos que mudaram de dia (comuns ou
- * vinculadas) levam a nova data: o título mostra o mesmo dia de pagamento
- * que Lançamentos. `txDates`: id do lançamento → nova data. Devolve quantos
+ * Regrava os pagamentos dos títulos que `change` altera (`change` devolve os
+ * pagamentos novos, ou null quando o título não muda). Devolve quantos
  * títulos mudaram. Falhas são ignoradas: o lançamento é o que importa.
  */
-async function syncPaymentDates(ownerId: string, txDates: Map<string, string>): Promise<number> {
-  if (txDates.size === 0) return 0;
+async function syncBillPayments(
+  ownerId: string,
+  change: (payments: BillPayment[]) => BillPayment[] | null,
+): Promise<number> {
   let all: Bill[];
   try {
     all = await liveList<Bill>(COLLECTIONS.bills, ownerId);
@@ -101,13 +107,13 @@ async function syncPaymentDates(ownerId: string, txDates: Map<string, string>): 
   }
   let changed = 0;
   for (const b of all) {
-    if (!b.id || !paymentsWithNewDates(b.payments ?? [], txDates)) continue;
+    if (!b.id || !change(b.payments ?? [])) continue;
     try {
       // Relê o título: grava sobre o que está no banco agora, não sobre a cópia da tela.
       const ref = doc(db, COLLECTIONS.bills, b.id);
       const snap = await getDoc(ref);
       if (!snap.exists()) continue;
-      const payments = paymentsWithNewDates((snap.data() as Bill).payments ?? [], txDates);
+      const payments = change((snap.data() as Bill).payments ?? []);
       if (!payments) continue;
       await updateDoc(ref, { payments });
       changed++;
@@ -116,6 +122,16 @@ async function syncPaymentDates(ownerId: string, txDates: Map<string, string>): 
     }
   }
   return changed;
+}
+
+/**
+ * Baixas de títulos feitas com lançamentos que mudaram de dia (comuns ou
+ * vinculadas) levam a nova data: o título mostra o mesmo dia de pagamento
+ * que Lançamentos. `txDates`: id do lançamento → nova data.
+ */
+async function syncPaymentDates(ownerId: string, txDates: Map<string, string>): Promise<number> {
+  if (txDates.size === 0) return 0;
+  return syncBillPayments(ownerId, (p) => paymentsWithNewDates(p, txDates));
 }
 
 export interface TransactionInput {
@@ -427,6 +443,120 @@ export async function bulkSetTransactionDate(
     });
   }
   return { updated: plan.before.length, unchanged: plan.unchanged, bills };
+}
+
+export interface AccountChangeResult {
+  /** Lançamentos que foram para a nova conta. */
+  moved: number;
+  /** Escolhidos que ficaram onde estavam, por motivo. */
+  kept: Record<KeepReason, number>;
+  /** Movidos que estavam conciliados e voltaram a pendentes. */
+  unreconciled: number;
+  /** Taxas e gastos vinculados apagados (conta antiga) e criados (nova). */
+  feesRemoved: number;
+  feesCreated: number;
+  /** Títulos cuja baixa passou a mostrar a nova conta. */
+  bills: number;
+}
+
+/**
+ * Leva vários lançamentos para outra conta de uma vez (edição em massa).
+ *
+ * Cada um fica como se tivesse sido feito direto na nova conta: a taxa e os
+ * gastos vinculados da conta antiga saem e os da nova conta entram, pela
+ * configuração dela; a baixa do título feita com ele passa a mostrar a nova
+ * conta; e o que estava conciliado volta a pendente. Transferências, taxas
+ * automáticas e movimentos do extrato do banco ficam onde estão (regras em
+ * lib/transactions/account-change). O dedupHash fica, como na troca de data.
+ * As contas antigas vão para a auditoria.
+ *
+ * `all`: os lançamentos carregados na tela (com a data já nova, se a data
+ * mudou no mesmo clique), para achar taxas e vinculados sem ler um a um.
+ * Grava em lotes de até 400 operações; um lançamento e as taxas dele ficam
+ * sempre no mesmo lote (nunca um sem o outro).
+ */
+export async function bulkSetTransactionAccount(
+  ownerId: string,
+  ids: string[],
+  accountId: string,
+  all: Transaction[],
+): Promise<AccountChangeResult> {
+  // Contas lidas agora: a taxa e as regras valem como estão configuradas hoje.
+  const accounts = await loadAccounts(ownerId);
+  if (!accounts.some((a) => a.id === accountId)) throw new Error("Conta de destino não encontrada.");
+  const plan = planAccountChange(all, ids, accountId, accounts);
+  const byId = new Map<string, Transaction>();
+  for (const t of all) if (t.id) byId.set(t.id, t);
+
+  const txRef = (id: string) => doc(db, COLLECTIONS.transactions, id);
+  const newTxRef = () => doc(collection(db, COLLECTIONS.transactions));
+  let batch = writeBatch(db);
+  let ops = 0;
+  let feesRemoved = 0;
+  let feesCreated = 0;
+  for (const m of plan.moves) {
+    const t = byId.get(m.id)!;
+    const size = 1 + m.drop.length + (m.fee ? 1 : 0) + m.linked.length;
+    if (ops > 0 && ops + size > 400) {
+      await batch.commit();
+      batch = writeBatch(db);
+      ops = 0;
+    }
+    const patch: Record<string, unknown> = { accountId };
+    if (m.unreconcile) patch.reconciled = false;
+    for (const f of m.drop) batch.delete(txRef(f));
+    feesRemoved += m.drop.length;
+    if (m.fee) {
+      const ref = newTxRef();
+      batch.set(ref, buildFeeRecord(ownerId, m.fee.account, m.fee.amount, t.date, t.description, m.id));
+      Object.assign(patch, {
+        feeTransactionId: ref.id,
+        feeAmount: round2(m.fee.amount),
+        feeGross: round2(m.fee.gross),
+      });
+      feesCreated++;
+    } else if (t.feeTransactionId) {
+      Object.assign(patch, { feeTransactionId: null, feeAmount: null, feeGross: null });
+    }
+    if (m.linked.length > 0 || (t.linkedFeeTransactionIds?.length ?? 0) > 0) {
+      const linkedIds: string[] = [];
+      for (const ch of m.linked) {
+        const rec = buildLinkedFeeRecord(ownerId, m.id, ch, t.date, t.description);
+        if (!rec) continue;
+        const ref = newTxRef();
+        batch.set(ref, rec);
+        linkedIds.push(ref.id);
+      }
+      patch.linkedFeeTransactionIds = linkedIds;
+      feesCreated += linkedIds.length;
+    }
+    batch.update(txRef(m.id), patch);
+    ops += size;
+  }
+  if (ops > 0) await batch.commit();
+
+  const txAccounts = new Map(plan.moves.map((m) => [m.id, accountId]));
+  const bills =
+    txAccounts.size > 0 ? await syncBillPayments(ownerId, (p) => paymentsWithNewAccounts(p, txAccounts)) : 0;
+  const unreconciled = plan.moves.filter((m) => m.unreconcile).length;
+  if (plan.moves.length > 0) {
+    await appendAudit({
+      ownerId,
+      action: "manual_update",
+      details: {
+        bulk: true,
+        count: plan.moves.length,
+        patch: { accountId },
+        before: plan.moves.map((m) => ({ id: m.id, accountId: m.from })),
+        unreconciled,
+        feesRemoved,
+        feesCreated,
+        bills,
+      },
+      at: Date.now(),
+    });
+  }
+  return { moved: plan.moves.length, kept: plan.kept, unreconciled, feesRemoved, feesCreated, bills };
 }
 
 /** Delete a transaction. */
