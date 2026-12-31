@@ -193,8 +193,13 @@ botão de baixa próprio.
 
 **Data sem ano.** Vale o ano corrente, menos perto da virada: em dezembro,
 `05/01` é o janeiro que vem; em janeiro, `31/12` é o dezembro que acabou de
-passar (até 90 dias de distância). Com o ano escrito, vale o escrito. O `/pagar
-<data>` lista pelo **vencimento** do título, não pelo dia trabalhado.
+passar (até 90 dias de distância). Com o ano escrito, vale o escrito.
+
+**Vencimento e dia trabalhado.** O `/pagar <data>` lista pelo **vencimento**.
+Os títulos dos motoristas trabalhados naquela data que vencem em outra vêm
+logo depois, em mensagem própria (🚚), com o vencimento de cada um. Eles ficam
+fora do total do dia e dos botões de baixa em grupo; no chat privado, cada
+linha tem o seu `/baixa_…`.
 
 **Botões de relatório fiéis ao relatório.** O botão "✅ Padaria Central (9) ·
 R$ 7.947,00" dá baixa exatamente naqueles 9 títulos: ao mandar o relatório, o

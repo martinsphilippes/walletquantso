@@ -1358,6 +1358,24 @@ describe("baixa por linha (o /baixa_… no fim de cada linha dos relatórios)", 
     expect(getBill("rec").payments).toHaveLength(1);
   });
 
+  it("/pagar <dia> traz também o trabalhado nesse dia com outro vencimento, em mensagem à parte e sem botão de baixa em grupo", async () => {
+    const far = "2099-01-05";
+    seed("bills", [bill("mot", { description: "Motorista Ana", amount: 310, dueDate: far, accountId: "cora" })]);
+    const ride = { driverId: "d", clientId: "q", date: TODAY, diarias: 0, corridas: 0, notes: null, createdAt: 0, createdBy: "x", billId: "mot" };
+    seed("rides", [{ id: "r1", ownerId: OWNER, ...ride }]);
+    db.seed("rides", "alheio", { ownerId: "outro", ...ride, billId: "hoje" });
+    await say("/pagar hoje");
+    const [dia, trabalhado] = messages().slice(-2);
+    expect(dia.text).not.toContain("Motorista Ana");
+    expect(dia.buttons.length).toBeGreaterThan(0);
+    expect(trabalhado.text).toContain("🚚 Trabalhado em");
+    expect(trabalhado.text).toContain("Motorista Ana — <b>R$ 310,00</b> · vence 05/01/2099");
+    expect(trabalhado.text).toContain(settleLink("mot"));
+    expect(trabalhado.buttons).toHaveLength(0);
+    await say("/receber hoje");
+    expect(lastMessage().text).not.toContain("Trabalhado em");
+  });
+
   it("dois títulos com o mesmo código (raríssimo): mostra os dois, sem marcar nenhum", async () => {
     // Acha dois ids com o mesmo código (determinístico).
     const seen = new Map<string, string>();

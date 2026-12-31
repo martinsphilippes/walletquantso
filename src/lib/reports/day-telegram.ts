@@ -6,7 +6,7 @@
 // intervalo), organizados por centro de custo com subtotal, total geral e
 // os atrasados anteriores à data.
 
-import type { Account, Bill, Category, Contact, CostCenter } from "@/types";
+import type { Account, Bill, Category, Contact, CostCenter, RideEntry } from "@/types";
 import { remaining } from "@/lib/bills/status";
 import { settleLink } from "@/lib/telegram/billcode";
 import { escapeHtml } from "./payables-telegram";
@@ -152,6 +152,7 @@ export function costCenterOfBill(b: Bill, byCat: Map<string, Category>): string 
  * organizados por centro de custo: total geral no topo e, em cada centro,
  * o subtotal e os títulos (descrição, contato, conta e valor). `links`: cada
  * linha termina com o comando de baixa daquele título (só no chat privado).
+ * `workedBelow`: vem depois a mensagem do dia trabalhado; o dia vazio avisa.
  */
 export function buildDayBillsMessages(
   kind: "payable" | "receivable",
@@ -162,7 +163,7 @@ export function buildDayBillsMessages(
   costCenters: CostCenter[],
   range: DateRange,
   todayIso: string,
-  opts: { links?: boolean } = {},
+  opts: { links?: boolean; workedBelow?: boolean } = {},
 ): string[] {
   const accName = new Map(accounts.map((a) => [a.id!, a.name]));
   const contactName = new Map(contacts.map((c) => [c.id!, c.name]));
@@ -211,7 +212,11 @@ export function buildDayBillsMessages(
   };
 
   if (inRange.length === 0) {
-    push(`Nenhum título ${isPay ? "a pagar" : "a receber"} ${multi ? "neste período" : "neste dia"}. 🎉`);
+    const when = multi ? "neste período" : "neste dia";
+    push(
+      `Nenhum título ${isPay ? "a pagar" : "a receber"} ${when}` +
+        (opts.workedBelow ? `, pelo vencimento. Veja abaixo o que foi trabalhado ${when}.` : ". 🎉"),
+    );
   }
   for (const g of ordered) {
     const pct = total > 0 ? Math.round((g.total / total) * 100) : 0;
@@ -233,5 +238,56 @@ export function buildDayBillsMessages(
     push(block);
   }
   if (current) messages.push(current);
+  return messages;
+}
+
+/**
+ * Títulos dos motoristas gerados com o trabalho do dia (ou intervalo) que
+ * vencem em outra data. Vai em mensagem própria, fora do total do dia: os
+ * botões de baixa do relatório valem só para o que vence no dia pedido.
+ * Sem nada a mostrar, lista vazia.
+ */
+export function buildWorkedDayMessages(
+  bills: Bill[],
+  rides: RideEntry[],
+  accounts: Account[],
+  range: DateRange,
+  opts: { links?: boolean } = {},
+): string[] {
+  const within = (iso: string) => iso >= range.start && iso <= range.end;
+  const worked = new Set<string>();
+  const otherDays = new Set<string>();
+  for (const r of rides) {
+    if (r.billId) (within(r.date) ? worked : otherDays).add(r.billId);
+  }
+  const list = bills
+    .filter((b) => b.kind === "payable" && !!b.id && worked.has(b.id) && remaining(b) > 0 && !within(b.dueDate))
+    .sort((a, b) => a.description.localeCompare(b.description, "pt-BR"));
+  if (list.length === 0) return [];
+
+  const accName = new Map(accounts.map((a) => [a.id!, a.name]));
+  const total = round(list.reduce((s, b) => s + remaining(b), 0));
+  const when =
+    range.start === range.end
+      ? `em ${brDate(range.start)}`
+      : `de ${brDate(range.start)} a ${brDate(range.end)}`;
+  const messages: string[] = [];
+  let current =
+    `<b>🚚 Trabalhado ${when}, com outro vencimento</b>\n` +
+    `<b>${brl(total)}</b> · ${list.length} título(s) · fora do total do dia\n`;
+  for (const b of list) {
+    const acc = b.accountId ? accName.get(b.accountId) : "";
+    const line =
+      `• ${escapeHtml(b.description)} — <b>${brl(remaining(b))}</b> · vence ${brDate(b.dueDate)}` +
+      (otherDays.has(b.id!) ? " · inclui outros dias" : "") +
+      (acc ? ` <i>(${escapeHtml(acc)})</i>` : "") +
+      (opts.links ? ` · ${settleLink(b.id!)}` : "");
+    if (current.length + line.length + 1 > MAX_MESSAGE) {
+      messages.push(current);
+      current = `<b>🚚 Trabalhado ${when}</b> (continuação)`;
+    }
+    current += `\n${line}`;
+  }
+  messages.push(current);
   return messages;
 }
