@@ -13,6 +13,13 @@ fluxo de caixa e visualizar tudo em dashboards e relatórios.
 
 - Contas a pagar e a receber (com vencimentos, pagamento/recebimento parcial).
 - Lançamentos de receitas, despesas e transferências.
+- Edição em massa dos lançamentos selecionados: data, conta (banco), categoria
+  e centro de custo. A troca de conta deixa cada lançamento como se tivesse
+  sido feito direto na nova conta. A taxa da conta e os gastos vinculados são
+  refeitos, a baixa do título passa a mostrar a nova conta, e o que estava
+  conciliado volta a pendente. Ficam onde estão as transferências, as taxas
+  automáticas e os movimentos que vieram do extrato do banco. A barra mostra
+  antes quantos vão e quantos ficam, e por quê.
 - Conciliação manual de lançamentos com movimentos.
 - Organização por conta financeira, categoria/subcategoria e centro de custo.
 - Dashboards com saldo, receitas, despesas, resultado e vencimentos.

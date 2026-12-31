@@ -20,6 +20,7 @@ import {
   removeTransaction,
   bulkPatchTransactions,
   bulkSetTransactionDate,
+  bulkSetTransactionAccount,
   type TransactionInput,
 } from "@/services/transactions";
 import { TransactionForm } from "@/components/TransactionForm";
@@ -32,6 +33,7 @@ import { FilterField } from "@/components/FilterField";
 import { todayBr, daysAgoBr, monthRangeBr } from "@/lib/br/date";
 import { loadPeriod, savePreset, saveCustomPeriod } from "@/lib/period-presets";
 import { effectiveCostCenterId } from "@/lib/categories/tree";
+import { describeKept, keptCount, planAccountChange } from "@/lib/transactions/account-change";
 import { DatePicker } from "@/components/DatePicker";
 import { maskBrAmount, parseBrCurrency } from "@/lib/br/parse";
 import { transactionsToCsv } from "@/lib/export/csv";
@@ -58,6 +60,16 @@ const TYPE_LABELS: Record<TransactionType, string> = {
   transfer: "Transferência",
 };
 
+
+/** Rótulo e campo da edição em massa: quebram de linha juntos, nunca separados. */
+function BulkField({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.6rem" }}>
+      <span>{label}</span>
+      {children}
+    </span>
+  );
+}
 
 export default function LancamentosPage() {
   return (
@@ -267,9 +279,10 @@ function Lancamentos() {
     }
   }
 
-  // ── Edição em massa (data, categoria e centro) — inline na barra ─────────
+  // ── Edição em massa (data, conta, categoria e centro) — inline na barra ──
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkDate, setBulkDate] = useState(""); // "" = não alterar
+  const [bulkAccount, setBulkAccount] = useState("");
   const [bulkCat, setBulkCat] = useState("");
   const [bulkSub, setBulkSub] = useState("");
   const [bulkCenter, setBulkCenter] = useState("");
@@ -293,8 +306,32 @@ function Lancamentos() {
     (c) => bulkKinds.size === 0 || bulkKinds.has(c.kind),
   );
 
+  // Contas que podem receber os lançamentos: as ativas, em ordem alfabética.
+  const bulkAccounts = useMemo(
+    () => accounts.filter((a) => !a.archived).sort((x, y) => x.name.localeCompare(y.name, "pt-BR")),
+    [accounts],
+  );
+  // Prévia da troca de conta (antes de aplicar): quantos vão, quantos ficam e por quê.
+  const bulkAccountPlan = useMemo(
+    () => (bulkAccount ? planAccountChange(txs ?? [], sel.selectedIds, bulkAccount, accounts) : null),
+    [bulkAccount, txs, sel.selectedIds, accounts],
+  );
+  const bulkAccountPreview = useMemo(() => {
+    if (!bulkAccountPlan) return "";
+    const n = bulkAccountPlan.moves.length;
+    const kept = keptCount(bulkAccountPlan.kept);
+    const unrec = bulkAccountPlan.moves.filter((m) => m.unreconcile).length;
+    const fees = bulkAccountPlan.moves.filter((m) => m.drop.length > 0 || m.fee || m.linked.length > 0).length;
+    const parts = [`${n} ${n === 1 ? "vai" : "vão"} para ${accountName.get(bulkAccount) ?? "a conta"}`];
+    if (kept > 0) parts.push(`${kept === 1 ? "fica" : "ficam"} ${kept}: ${describeKept(bulkAccountPlan.kept)}`);
+    if (unrec > 0) parts.push(unrec === 1 ? "1 conciliado volta a pendente" : `${unrec} conciliados voltam a pendente`);
+    if (fees > 0) parts.push(`${fees} com a taxa da conta refeita`);
+    return parts.join(" · ");
+  }, [bulkAccountPlan, bulkAccount, accountName]);
+
   function resetBulk() {
     setBulkDate("");
+    setBulkAccount("");
     setBulkCat("");
     setBulkSub("");
     setBulkCenter("");
@@ -302,8 +339,8 @@ function Lancamentos() {
 
   async function applyBulkEdit() {
     if (!user || sel.count === 0) return;
-    if (!bulkDate && !bulkCat && !bulkCenter) {
-      setBulkMsg("Escolha a data, a categoria e/ou o centro de custo a aplicar.");
+    if (!bulkDate && !bulkAccount && !bulkCat && !bulkCenter) {
+      setBulkMsg("Escolha a data, a conta, a categoria e/ou o centro de custo a aplicar.");
       return;
     }
     const ids = sel.selectedIds;
@@ -324,8 +361,13 @@ function Lancamentos() {
     }
     const centerValue = bulkCenter === "__clear__" ? null : bulkCenter || undefined;
 
-    if (!bulkDate && !bulkCenter && bulkCat && catIds.length === 0) {
+    if (!bulkDate && !bulkAccount && !bulkCenter && bulkCat && catIds.length === 0) {
       setBulkMsg("Nenhum dos selecionados é compatível com essa categoria (tipo diferente).");
+      return;
+    }
+    // Só a conta foi escolhida e nenhum pode ir para ela: explica, sem gravar nada.
+    if (bulkAccountPlan && bulkAccountPlan.moves.length === 0 && !bulkDate && !bulkCat && !bulkCenter) {
+      setBulkMsg(`Nenhum dos selecionados muda de conta: ${describeKept(bulkAccountPlan.kept)}.`);
       return;
     }
 
@@ -341,19 +383,49 @@ function Lancamentos() {
       if (bulkCat && catIds.length > 0) {
         await bulkPatchTransactions(user.uid, catIds, { categoryId: catValue ?? null });
       }
-      const updated = bulkDate || bulkCenter ? ids.length : catIds.length;
+      // A conta por último: ela pode apagar taxas antigas que estejam entre os
+      // escolhidos, e as taxas novas saem com a data já nova (se mudou agora).
+      const picked = new Set(ids);
+      const current = bulkDate
+        ? (txs ?? []).map((t) => (t.id && picked.has(t.id) ? { ...t, date: bulkDate } : t))
+        : (txs ?? []);
+      const moved = bulkAccount ? await bulkSetTransactionAccount(user.uid, ids, bulkAccount, current) : null;
+
+      const parts: string[] = [];
+      const others = !!bulkDate || !!bulkCenter || (!!bulkCat && catIds.length > 0);
+      if (others) parts.push(`${bulkDate || bulkCenter ? ids.length : catIds.length} lançamento(s) atualizado(s).`);
+      if (skipped > 0) parts.push(`Categoria não aplicada em ${skipped} por tipo incompatível.`);
+      if (dated && dated.bills > 0) parts.push(`A data de pagamento mudou junto em ${dated.bills} título(s).`);
       // Nova data fora do período filtrado: avisa por que eles sumiram da lista.
-      const outOfPeriod =
-        !!bulkDate &&
-        ((!!filters.from && bulkDate < filters.from) || (!!filters.to && bulkDate > filters.to));
-      setBulkMsg(
-        `✅ ${updated} lançamento(s) atualizado(s).` +
-          (skipped > 0 ? ` Categoria não aplicada em ${skipped} por tipo incompatível.` : "") +
-          (dated && dated.bills > 0 ? ` A data de pagamento mudou junto em ${dated.bills} título(s).` : "") +
-          (outOfPeriod
-            ? ` ${bulkDate.split("-").reverse().join("/")} está fora do período filtrado: eles saíram da lista.`
-            : ""),
-      );
+      if (bulkDate && ((!!filters.from && bulkDate < filters.from) || (!!filters.to && bulkDate > filters.to))) {
+        parts.push(`${bulkDate.split("-").reverse().join("/")} está fora do período filtrado: eles saíram da lista.`);
+      }
+      if (moved) {
+        const name = accountName.get(bulkAccount) ?? "a nova conta";
+        if (moved.moved > 0) {
+          parts.push(`${moved.moved} lançamento(s) movido(s) para ${name}.`);
+          if (keptCount(moved.kept) > 0) parts.push(`Ficaram onde estavam: ${describeKept(moved.kept)}.`);
+        } else {
+          parts.push(`Nenhum mudou de conta: ${describeKept(moved.kept)}.`);
+        }
+        if (moved.unreconciled > 0) {
+          parts.push(
+            moved.unreconciled === 1
+              ? "1 estava conciliado e voltou a pendente na nova conta."
+              : `${moved.unreconciled} estavam conciliados e voltaram a pendentes na nova conta.`,
+          );
+        }
+        if (moved.feesRemoved + moved.feesCreated > 0) {
+          parts.push(`Taxas das contas refeitas: ${moved.feesRemoved} apagada(s), ${moved.feesCreated} criada(s).`);
+        }
+        if (moved.bills > 0) parts.push(`A baixa de ${moved.bills} título(s) passou para ${name}.`);
+        // Filtro de conta que não inclui a nova conta: avisa por que eles sumiram.
+        const accFilter = filters.accountIds ?? (filters.accountId ? [filters.accountId] : []);
+        if (moved.moved > 0 && accFilter.length > 0 && !accFilter.includes(bulkAccount)) {
+          parts.push(`O filtro de conta não inclui ${name}: eles saíram da lista.`);
+        }
+      }
+      setBulkMsg(`✅ ${parts.join(" ")}`);
       sel.clear();
       setBulkOpen(false);
       resetBulk();
@@ -796,16 +868,6 @@ function Lancamentos() {
         >
           <span style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
             <span className="muted">{cf.filtered.length} lançamento(s)</span>
-            {/* Resultado do último "Aplicar": a seleção é limpa e a barra de
-                seleção some, então ele aparece aqui. */}
-            {sel.count === 0 && bulkMsg && (
-              <span
-                className={`badge ${bulkMsg.startsWith("✅") ? "ok" : "warn"}`}
-                style={{ fontSize: "0.85rem" }}
-              >
-                {bulkMsg}
-              </span>
-            )}
           </span>
           <button
             style={{ background: "var(--border)" }}
@@ -830,7 +892,7 @@ function Lancamentos() {
                     setBulkMsg("");
                   }}
                 >
-                  Editar data, categoria e centro de custo
+                  Editar data, conta, categoria e centro de custo
                 </button>
                 {bulkMsg && (
                   <span
@@ -843,73 +905,89 @@ function Lancamentos() {
               </>
             ) : (
               <>
-                <span>Data:</span>
-                <DatePicker
-                  value={bulkDate}
-                  onChange={setBulkDate}
-                  allowEmpty
-                  placeholder="— não alterar —"
-                  ariaLabel="Nova data dos selecionados"
-                />
-                <span>Centro de custo:</span>
-                <SelectBox
-                  value={bulkCenter}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setBulkCenter(id);
-                    // Trocar o centro invalida categoria/sub que não são dele.
-                    if (id && id !== "__clear__" && bulkCat && bulkCat !== "__clear__") {
-                      const cc = effectiveCostCenterId(catById.get(bulkCat), catById);
-                      if (cc !== id) {
-                        setBulkCat("");
-                        setBulkSub("");
-                      }
-                    }
-                  }}
-                >
-                  <option value="">— não alterar —</option>
-                  <option value="__clear__">— limpar (nenhum) —</option>
-                  {costCenters.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </SelectBox>
-                <span>Categoria:</span>
-                <SelectBox
-                  value={bulkCat}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setBulkCat(id);
-                    setBulkSub("");
-                    // Sem centro escolhido, a categoria ainda sugere o dela.
-                    if (!bulkCenter) {
-                      const cc =
-                        id && id !== "__clear__"
-                          ? effectiveCostCenterId(catById.get(id), catById)
-                          : null;
-                      if (cc) setBulkCenter(cc);
-                    }
-                  }}
-                >
-                  <option value="">— não alterar —</option>
-                  <option value="__clear__">— limpar (nenhuma) —</option>
-                  {bulkMains
-                    .filter(
-                      (c) =>
-                        !bulkCenter ||
-                        bulkCenter === "__clear__" ||
-                        (c.costCenterId ?? "") === bulkCenter,
-                    )
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({TYPE_LABELS[c.kind]})
+                <BulkField label="Data:">
+                  <DatePicker
+                    value={bulkDate}
+                    onChange={setBulkDate}
+                    allowEmpty
+                    placeholder="— não alterar —"
+                    ariaLabel="Nova data dos selecionados"
+                  />
+                </BulkField>
+                <BulkField label="Conta:">
+                  <SelectBox
+                    value={bulkAccount}
+                    onChange={(e) => setBulkAccount(e.target.value)}
+                    aria-label="Nova conta (banco) dos selecionados"
+                  >
+                    <option value="">— não alterar —</option>
+                    {bulkAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
                       </option>
                     ))}
-                </SelectBox>
+                  </SelectBox>
+                </BulkField>
+                <BulkField label="Centro de custo:">
+                  <SelectBox
+                    value={bulkCenter}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setBulkCenter(id);
+                      // Trocar o centro invalida categoria/sub que não são dele.
+                      if (id && id !== "__clear__" && bulkCat && bulkCat !== "__clear__") {
+                        const cc = effectiveCostCenterId(catById.get(bulkCat), catById);
+                        if (cc !== id) {
+                          setBulkCat("");
+                          setBulkSub("");
+                        }
+                      }
+                    }}
+                  >
+                    <option value="">— não alterar —</option>
+                    <option value="__clear__">— limpar (nenhum) —</option>
+                    {costCenters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </SelectBox>
+                </BulkField>
+                <BulkField label="Categoria:">
+                  <SelectBox
+                    value={bulkCat}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setBulkCat(id);
+                      setBulkSub("");
+                      // Sem centro escolhido, a categoria ainda sugere o dela.
+                      if (!bulkCenter) {
+                        const cc =
+                          id && id !== "__clear__"
+                            ? effectiveCostCenterId(catById.get(id), catById)
+                            : null;
+                        if (cc) setBulkCenter(cc);
+                      }
+                    }}
+                  >
+                    <option value="">— não alterar —</option>
+                    <option value="__clear__">— limpar (nenhuma) —</option>
+                    {bulkMains
+                      .filter(
+                        (c) =>
+                          !bulkCenter ||
+                          bulkCenter === "__clear__" ||
+                          (c.costCenterId ?? "") === bulkCenter,
+                      )
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({TYPE_LABELS[c.kind]})
+                        </option>
+                      ))}
+                  </SelectBox>
+                </BulkField>
                 {bulkCat && bulkCat !== "__clear__" && subsOf(bulkCat).length > 0 && (
-                  <>
-                    <span>Subcategoria:</span>
+                  <BulkField label="Subcategoria:">
                     <SelectBox value={bulkSub} onChange={(e) => setBulkSub(e.target.value)}>
                       <option value="">— nenhuma —</option>
                       {subsOf(bulkCat).map((c) => (
@@ -918,7 +996,7 @@ function Lancamentos() {
                         </option>
                       ))}
                     </SelectBox>
-                  </>
+                  </BulkField>
                 )}
                 <button disabled={bulkBusy} onClick={applyBulkEdit}>
                   {bulkBusy ? "Aplicando…" : `Aplicar a ${sel.count} selecionado(s)`}
@@ -934,6 +1012,11 @@ function Lancamentos() {
                 >
                   Cancelar
                 </button>
+                {bulkAccountPreview && (
+                  <span className="muted" style={{ fontSize: "0.82rem", flexBasis: "100%" }}>
+                    Troca de conta: {bulkAccountPreview}.
+                  </span>
+                )}
                 {bulkMsg && (
                   <span
                     className={`badge ${bulkMsg.startsWith("✅") ? "ok" : "warn"}`}
@@ -946,6 +1029,8 @@ function Lancamentos() {
             )
           }
         />
+        {/* Resultado do último "Aplicar": a seleção é limpa e a barra de
+            seleção some, então ele aparece aqui, na largura toda. */}
         {sel.count === 0 && bulkMsg && (
           <p style={{ marginBottom: "0.75rem" }}>
             <span className={`badge ${bulkMsg.startsWith("✅") ? "ok" : "warn"}`}>{bulkMsg}</span>
