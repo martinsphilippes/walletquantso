@@ -191,6 +191,11 @@ Ficam marcados os do dia (o dito na frase ou hoje); sem nenhum nesse dia, os
 do último dia antes dele. No `/pagar <data>`, cada centro de custo ganha um
 botão de baixa próprio.
 
+**Data sem ano.** Vale o ano corrente, menos perto da virada: em dezembro,
+`05/01` é o janeiro que vem; em janeiro, `31/12` é o dezembro que acabou de
+passar (até 90 dias de distância). Com o ano escrito, vale o escrito. O `/pagar
+<data>` lista pelo **vencimento** do título, não pelo dia trabalhado.
+
 **Botões de relatório fiéis ao relatório.** O botão "✅ Padaria Central (9) ·
 R$ 7.947,00" dá baixa exatamente naqueles 9 títulos: ao mandar o relatório, o
 servidor guarda a lista de cada botão (`telegramReports`), e o botão leva só o

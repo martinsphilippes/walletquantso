@@ -36,6 +36,45 @@ describe("parseOneDate / parseDateArg", () => {
     expect(parseDateArg("30", TODAY)).toEqual({ start: "2026-09-30", end: "2026-09-30" });
     expect(parseDateArg("bla", TODAY)).toBeNull();
   });
+  it("virada do ano: em dezembro, janeiro é o do ano que vem", () => {
+    expect(parseOneDate("04/01", "2026-12-31")).toBe("2027-01-04");
+    expect(parseOneDate("5/1", "2026-12-10")).toBe("2027-01-05");
+    expect(parseOneDate("31/12", "2026-12-31")).toBe("2026-12-31");
+    expect(parseOneDate("amanhã", "2026-12-31")).toBe("2027-01-01");
+  });
+  it("virada do ano: em janeiro, dezembro é o que acabou de passar", () => {
+    expect(parseOneDate("31/12", "2027-01-01")).toBe("2026-12-31");
+    expect(parseOneDate("20/12", "2027-01-15")).toBe("2026-12-20");
+    expect(parseOneDate("05/01", "2027-01-01")).toBe("2027-01-05");
+    expect(parseOneDate("01/02", "2027-01-01")).toBe("2027-02-01");
+  });
+  it("longe da virada, e com o ano escrito, nada muda", () => {
+    expect(parseOneDate("20/10", "2027-03-15")).toBe("2027-10-20");
+    expect(parseOneDate("10/01", "2027-09-21")).toBe("2027-01-10");
+    expect(parseOneDate("04/01/2026", "2026-12-31")).toBe("2026-01-04");
+    expect(parseOneDate("31/12/27", "2027-01-01")).toBe("2027-12-31");
+    // 90 dias da virada é o limite: 31/03 ainda é o próximo, 01/04 não.
+    expect(parseOneDate("31/03", "2026-12-31")).toBe("2027-03-31");
+    expect(parseOneDate("01/04", "2026-12-31")).toBe("2026-04-01");
+  });
+  it("29/02 só vale no ano que tem", () => {
+    expect(parseOneDate("29/02", "2027-12-20")).toBe("2028-02-29");
+    expect(parseOneDate("29/02", "2026-12-20")).toBeNull();
+  });
+  it("intervalo atravessando a virada", () => {
+    const r = { start: "2026-12-31", end: "2027-01-05" };
+    expect(parseDateArg("31/12 a 05/01", "2026-12-31")).toEqual(r);
+    expect(parseDateArg("31/12 a 05/01", "2027-01-02")).toEqual(r);
+    expect(parseDateArg("31/12/2026 a 05/01/2027", "2027-01-02")).toEqual(r);
+  });
+  it("intervalo dentro de um ano não se parte em dois anos", () => {
+    // O ano inteiro é o de hoje, dos dois lados da virada.
+    expect(parseDateArg("01/01 a 31/12", "2026-12-31")).toEqual({ start: "2026-01-01", end: "2026-12-31" });
+    expect(parseDateArg("01/01 a 31/12", "2027-01-01")).toEqual({ start: "2027-01-01", end: "2027-12-31" });
+    // Só uma ponta cai perto da virada: a outra acompanha o ano dela.
+    expect(parseDateArg("01/02 a 30/04", "2026-12-31")).toEqual({ start: "2027-02-01", end: "2027-04-30" });
+    expect(parseDateArg("01/10 a 31/12", "2027-01-01")).toEqual({ start: "2026-10-01", end: "2026-12-31" });
+  });
   it("descreve com dia da semana e marca hoje/amanhã", () => {
     expect(describeRange({ start: TODAY, end: TODAY }, TODAY)).toBe("segunda, 21/09/2026 (hoje)");
     expect(describeRange({ start: "2026-09-22", end: "2026-09-22" }, TODAY)).toBe("terça, 22/09/2026 (amanhã)");

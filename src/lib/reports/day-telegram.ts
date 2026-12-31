@@ -34,6 +34,25 @@ function validIso(y: number, m: number, d: number): string | null {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
+/** Até quantos dias da virada do ano uma data sem ano pode trocar de ano. */
+const TURN_WINDOW_DAYS = 90;
+
+const dayNumber = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 86_400_000;
+
+/**
+ * Ano de uma data escrita sem ano: o de hoje, menos perto da virada. Em
+ * dezembro, 05/01 é o janeiro que vem; em janeiro, 31/12 é o que acabou de
+ * passar. Longe da virada vale sempre o ano corrente.
+ */
+function withoutYear(m: number, d: number, todayIso: string): string | null {
+  const y = Number(todayIso.slice(0, 4));
+  const today = dayNumber(todayIso);
+  for (const near of [validIso(y + 1, m, d), validIso(y - 1, m, d)]) {
+    if (near && Math.abs(dayNumber(near) - today) <= TURN_WINDOW_DAYS) return near;
+  }
+  return validIso(y, m, d);
+}
+
 /** Uma data isolada: hoje, amanhã, ontem, dia, dd/mm, dd/mm/aaaa ou dia da semana. */
 export function parseOneDate(text: string, todayIso: string): string | null {
   const t = normalize(text);
@@ -55,8 +74,8 @@ export function parseOneDate(text: string, todayIso: string): string | null {
   if (full) {
     const d = Number(full[1]);
     const m = Number(full[2]);
-    let y = full[3] ? Number(full[3]) : ty;
-    if (full[3] && full[3].length === 2) y += 2000;
+    if (!full[3]) return withoutYear(m, d, todayIso);
+    const y = Number(full[3]) + (full[3].length === 2 ? 2000 : 0);
     return validIso(y, m, d);
   }
   const dayOnly = /^(\d{1,2})$/.exec(t);
@@ -69,6 +88,22 @@ export interface DateRange {
   end: string;
 }
 
+const NO_YEAR = /^\d{1,2}[\/.-]\d{1,2}$/;
+
+/**
+ * Intervalo sem ano que cabe num ano só ("01/01 a 31/12") não pode ficar com
+ * uma ponta em cada ano: vale o ano de hoje se o intervalo contém hoje; senão,
+ * o ano vizinho, que é o da ponta perto da virada.
+ */
+function sameYear(start: string, end: string, todayIso: string): DateRange | null {
+  if (start.slice(0, 4) === end.slice(0, 4) || start.slice(5) > end.slice(5)) return null;
+  const year = todayIso.slice(0, 4);
+  const inYear = (y: string) => ({ start: `${y}${start.slice(4)}`, end: `${y}${end.slice(4)}` });
+  const current = inYear(year);
+  if (current.start <= todayIso && todayIso <= current.end) return current;
+  return inYear(start.slice(0, 4) === year ? end.slice(0, 4) : start.slice(0, 4));
+}
+
 /** Data ou intervalo ("21/09 a 25/09", "hoje até sexta", "21/09 - 25/09"). */
 export function parseDateArg(text: string, todayIso: string): DateRange | null {
   const t = text.trim();
@@ -77,6 +112,10 @@ export function parseDateArg(text: string, todayIso: string): DateRange | null {
     const start = parseOneDate(parts[0], todayIso);
     const end = parseOneDate(parts[1], todayIso);
     if (!start || !end) return null;
+    if (parts.every((p) => NO_YEAR.test(p.trim()))) {
+      const same = sameYear(start, end, todayIso);
+      if (same) return same;
+    }
     return start <= end ? { start, end } : { start: end, end: start };
   }
   const one = parseOneDate(t, todayIso);
@@ -95,7 +134,8 @@ export function describeRange(r: DateRange, todayIso: string): string {
 
 export const HELP_DATES =
   "Datas aceitas: <code>hoje</code>, <code>amanhã</code>, <code>25</code>, <code>25/09</code>, <code>25/09/2026</code>, " +
-  "<code>sexta</code>, ou um intervalo como <code>21/09 a 25/09</code>.";
+  "<code>sexta</code>, ou um intervalo como <code>21/09 a 25/09</code>. " +
+  "Sem o ano, perto da virada vale a data mais próxima.";
 
 /** Centro de custo de um título: o dele, ou o herdado da categoria (ou da mãe). */
 export function costCenterOfBill(b: Bill, byCat: Map<string, Category>): string | null {
