@@ -11,7 +11,16 @@ import { buildPayablesMessages } from "@/lib/reports/payables-telegram";
 import { buildExpensesMessages } from "@/lib/reports/expenses-telegram";
 import { buildCostCenterDetailMessages, buildCostCentersMessages } from "@/lib/reports/costcenters-telegram";
 import { buildDayBillsMessages, buildWorkedDayMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
-import { esc, type Button } from "@/lib/telegram/cards";
+import { esc, receiptsCallback, type Button } from "@/lib/telegram/cards";
+import {
+  buildClientReceiptsMessages,
+  buildReceiptsRankingMessages,
+  findClients,
+  splitQuery,
+  type ClientOption,
+  type Period,
+  type ReceiptsData,
+} from "@/lib/reports/receipts-telegram";
 import {
   dayReportPicks,
   payablesReportPicks,
@@ -22,7 +31,7 @@ import {
 import type { AskField } from "@/lib/telegram/draft";
 import { menuMarkup } from "@/lib/telegram/menu";
 import { todayBr } from "@/lib/br/date";
-import type { Account, Bill, Category, Contact, CostCenter, RideEntry, Transaction } from "@/types";
+import type { Account, Bill, Category, Client, Contact, CostCenter, RideEntry, Transaction } from "@/types";
 
 export interface TelegramSettings {
   ownerId: string;
@@ -159,6 +168,7 @@ export const BOT_COMMANDS: Array<{ command: string; description: string }> = [
   { command: "centro", description: "Detalhe de um centro: /centro nome" },
   { command: "pagar", description: "A pagar de um dia: /pagar 25/09" },
   { command: "receber", description: "A receber de um dia: /receber sexta" },
+  { command: "recebimentos", description: "Quanto um cliente pagou: /recebimentos nome dezembro" },
   { command: "ajuda", description: "Lista de comandos" },
 ];
 
@@ -416,6 +426,81 @@ export async function sendCostCenterDetail(ownerId: string, query: string): Prom
   const s = await getSettings(ownerId);
   if (!s?.chatId) throw new Error("Telegram ainda não vinculado.");
   const messages = await costCenterDetailReport(ownerId, query);
+  for (const m of messages) await sendMessage(s.chatId, m);
+  return messages.length;
+}
+
+/** O que o "/recebimentos" precisa ler do dono. */
+async function receiptsData(ownerId: string): Promise<ReceiptsData> {
+  const db = getAdminDb();
+  const all = (coll: string) => db.collection(coll).where("ownerId", "==", ownerId).get();
+  const [txs, bills, contacts, clients, accounts, cats] = await Promise.all(
+    ["transactions", "bills", "contacts", "clients", "accounts", "categories"].map(all),
+  );
+  const rows = <T>(snap: Awaited<ReturnType<typeof all>>) =>
+    snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as T);
+  return {
+    transactions: rows<Transaction>(txs),
+    bills: rows<Bill>(bills),
+    contacts: rows<Contact>(contacts),
+    clients: rows<Client>(clients),
+    accounts: rows<Account>(accounts),
+    categories: rows<Category>(cats),
+  };
+}
+
+/**
+ * "/recebimentos <cliente> <período>": tudo o que o cliente pagou no período.
+ * Sem cliente, o ranking de quem mais pagou. Nome que casa com mais de um
+ * cliente: a lista para escolher (botões no chat privado). `picked`: o
+ * cliente escolhido num desses botões.
+ */
+export async function sendReceipts(
+  ownerId: string,
+  arg: string,
+  picked?: { contactId: string; period: Period },
+): Promise<number> {
+  const s = await getSettings(ownerId);
+  if (!s?.chatId) throw new Error("Telegram ainda não vinculado.");
+  const today = todayBr();
+  const data = await receiptsData(ownerId);
+  let messages: string[];
+  if (picked) {
+    const contact = data.contacts.find((c) => c.id === picked.contactId);
+    if (!contact) {
+      await sendMessage(s.chatId, "Esse cliente não existe mais. Mande o /recebimentos de novo.");
+      return 1;
+    }
+    // Cadastro repetido com o mesmo nome conta como o mesmo cliente.
+    const option: ClientOption = findClients(contact.name, data.contacts, data.clients).find((o) =>
+      o.contactIds.includes(contact.id!),
+    ) ?? { name: contact.name, contactIds: [contact.id!] };
+    messages = buildClientReceiptsMessages(data, option, contact.name, picked.period, today);
+  } else {
+    const { name, period } = splitQuery(arg, today);
+    if (!name) {
+      messages = buildReceiptsRankingMessages(data, period, today);
+    } else {
+      const options = findClients(name, data.contacts, data.clients);
+      if (options.length > 1) {
+        const shown = options.slice(0, 8);
+        const text =
+          `Achei mais de um cliente com "<b>${esc(name)}</b>":\n` +
+          shown.map((o) => `• ${esc(o.name)}`).join("\n") +
+          (isPrivateChat(s.chatId)
+            ? "\n\nToque no cliente:"
+            : `\n\nEscreva o nome completo, ex.: <code>/recebimentos ${esc(shown[0].name)} dezembro</code>`);
+        const buttons: Button[][] = isPrivateChat(s.chatId)
+          ? shown
+              .filter((o) => o.contactIds.length > 0)
+              .map((o) => [{ text: o.name, data: receiptsCallback(o.contactIds[0], period) }])
+          : [];
+        await sendMessage(s.chatId, text, buttons);
+        return 1;
+      }
+      messages = buildClientReceiptsMessages(data, options[0] ?? null, name, period, today);
+    }
+  }
   for (const m of messages) await sendMessage(s.chatId, m);
   return messages.length;
 }

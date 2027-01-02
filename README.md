@@ -227,6 +227,23 @@ certo). Para conta antiga que foi paga em dia e só não tinha sido registrada,
 o botão **📅 Data** do resumo oferece **No vencimento (dd/mm)**. Em grupo, os
 relatórios saem sem os links.
 
+**Recebimentos por cliente.** `/recebimentos Padaria Sol dezembro` mostra tudo
+o que o cliente pagou no período, pela **data em que o dinheiro entrou** (os
+lançamentos de receita, não os vencimentos): total, quantidade, separado em
+**Semanais**, **Mensais** e **Outros** (pela descrição do lançamento, do título
+ou pela categoria), a comparação com o período anterior e o que **ainda está em
+aberto** desse cliente no período. Períodos: `dezembro`, `dez/2026`,
+`mês passado`, `semana`, `semana passada`, `2026`, `ano passado`, `ontem`,
+`01/12 a 15/12`; sem período, o mês atual. Período que ainda corre (o mês de
+hoje) é comparado com o mesmo trecho do anterior. O cliente é achado primeiro
+pelo **contato** ligado ao lançamento (ou ao título de que ele é baixa) e
+depois pelo **nome na descrição**, para pegar o Pix do extrato sem contato —
+marcado com ≈; cada recebimento conta uma vez, e lançamento ligado a outro
+contato nunca entra pelo nome. Nome parcial que casa com mais de um cliente
+(`/recebimentos Marta`) mostra botões para escolher (em grupo, pede o nome
+completo). Sem cliente (`/recebimentos dezembro`), vem o ranking de quem mais
+pagou. Ano inteiro mostra um total por mês em cada grupo. Só leitura.
+
 Como funciona, e por quê:
 
 - **Nada é gravado direto.** Cada pedido vira um resumo com botões (conta,

@@ -1413,3 +1413,70 @@ describe("baixa por linha (o /baixa_… no fim de cada linha dos relatórios)", 
     expect(lastMessage().text).toContain("/baixa_…");
   });
 });
+
+describe("/recebimentos", () => {
+  // Datas no passado fixo, para não depender do dia em que o teste roda.
+  const income = (id: string, date: string, amount: number, p: Partial<Transaction> = {}): Transaction => ({
+    ownerId: OWNER, date, amount, type: "income", description: id, accountId: "cora", dedupHash: id, createdAt: 0, ...p, id,
+  });
+  beforeEach(() => {
+    seed("contacts", [
+      { id: "ct2", ownerId: OWNER, name: "Marta Lopes", kind: "customer", createdAt: 0 },
+      { id: "ct3", ownerId: OWNER, name: "Padaria Sol", kind: "customer", createdAt: 0 },
+    ]);
+    seed("transactions", [
+      income("s1", "2025-03-07", 855, { contactId: "ct3", description: "Padaria Sol — Semanal" }),
+      income("s2", "2025-03-14", 855, { description: "Pix recebido PADARIA SOL" }),
+      income("m1", "2025-03-10", 5200, { billId: "bm" }),
+      income("o1", "2025-03-11", 300, { contactId: "ct1" }),
+      income("f1", "2025-02-10", 4000, { contactId: "ct3", description: "Padaria Sol — Mensal" }),
+    ]);
+    seed("bills", [
+      bill("bm", { kind: "receivable", contactId: "ct3", description: "Padaria Sol — Mensal — março", amount: 5200 }),
+      bill("ab", { kind: "receivable", contactId: "ct3", description: "Padaria Sol — Semanal", amount: 855, dueDate: "2025-03-28" }),
+    ]);
+  });
+
+  it("um cliente num mês: grupos, contas, comparação e o que está em aberto", async () => {
+    await say("/recebimentos Padaria Sol março 2025");
+    const t = lastMessage().text;
+    expect(t).toContain("💰 <b>Padaria Sol</b> — março/2025");
+    expect(t).toContain("Total recebido: <b>R$ 6.910,00</b> · 3 recebimento(s)");
+    expect(t).toContain("<b>Semanais</b> (1) · R$ 855,00");
+    // Pix do banco sem "semanal" na descrição: entra pelo nome, em Outros.
+    expect(t).toContain("<b>Outros</b> (1) · R$ 855,00");
+    expect(t).toContain("<b>Mensais</b> (1) · R$ 5.200,00");
+    expect(t).toContain("14/03  R$ 855,00  Cora  ≈");
+    expect(t).toContain("📊 Fevereiro/2025: R$ 4.000,00 (+72,8%)");
+    expect(t).toContain("28/03 (venceu)  R$ 855,00  Padaria Sol — Semanal");
+    // Só leitura: nada gravado.
+    expect(txs()).toHaveLength(5);
+  });
+
+  it("nome com mais de um cliente: botões para escolher, e o toque manda o relatório", async () => {
+    await say("/recebimentos Marta mar/2025");
+    const c = card();
+    expect(c.text).toContain('Achei mais de um cliente com "<b>Marta</b>"');
+    expect(c.buttons.map((b) => b.text)).toEqual(["Marta Lima", "Marta Lopes"]);
+    await tap("Marta Lima");
+    const t = lastMessage().text;
+    expect(t).toContain("💰 <b>Marta Lima</b> — março/2025");
+    expect(t).toContain("Total recebido: <b>R$ 300,00</b> · 1 recebimento(s)");
+  });
+
+  it("sem cliente: o ranking do período", async () => {
+    await say("/recebimentos março 2025");
+    const t = lastMessage().text;
+    expect(t).toContain("Total: <b>R$ 7.210,00</b> · 4 recebimento(s)");
+    expect(t).toContain("1. Padaria Sol — R$ 6.910,00 (3)");
+    expect(t).toContain("2. Marta Lima — R$ 300,00 (1)");
+  });
+
+  it("em grupo: sem botões, pede o nome completo", async () => {
+    db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
+    await say("/recebimentos Marta mar/2025", { id: -500, type: "group", title: "Sócios" });
+    const m = lastMessage();
+    expect(m.buttons).toEqual([]);
+    expect(m.text).toContain("Escreva o nome completo");
+  });
+});
