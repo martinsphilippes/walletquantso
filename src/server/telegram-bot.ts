@@ -22,6 +22,7 @@ import {
   REPORTS,
   saveSettings,
   sendDayBills,
+  sendReceipts,
   sendMessage,
   sendReports,
   type TelegramSettings,
@@ -707,6 +708,11 @@ export async function handleCallback(
   }
   if (parsed.kind === "open") {
     await legacyReportButton(s, parsed, cq.id);
+    return;
+  }
+  if (parsed.kind === "receipts") {
+    await answerCallback(cq.id);
+    await sendReceipts(s.ownerId, "", { contactId: parsed.contactId, period: parsed.period });
     return;
   }
 

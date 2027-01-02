@@ -78,6 +78,12 @@ export type Callback =
    * nesse botão, guardados em telegramReports/{reportId} (ver report-picks.ts).
    */
   | { kind: "report"; reportId: string; index: number }
+  /** "/recebimentos" com mais de um cliente com aquele nome: o escolhido e o período. */
+  | {
+      kind: "receipts";
+      contactId: string;
+      period: { start: string; end: string; kind: "day" | "week" | "month" | "year" | "range" };
+    }
   /**
    * Botão de um relatório mandado antes dos botões fiéis: levava só o
    * vencimento (e o centro de custo, "" = sem centro). Não dá mais baixa —
@@ -99,8 +105,29 @@ export function reportCallback(reportId: string, index: number): string {
   return `r:${reportId}:${index}`;
 }
 
+const PERIOD_KINDS = { d: "day", w: "week", m: "month", y: "year", r: "range" } as const;
+type PeriodLetter = keyof typeof PERIOD_KINDS;
+
+/** Cliente escolhido no "/recebimentos": "rc:<contato>:<aaaammdd>:<aaaammdd>:<tipo>" (até 62 bytes). */
+export function receiptsCallback(
+  contactId: string,
+  period: { start: string; end: string; kind: (typeof PERIOD_KINDS)[PeriodLetter] },
+): string {
+  const letter = (Object.keys(PERIOD_KINDS) as PeriodLetter[]).find((k) => PERIOD_KINDS[k] === period.kind)!;
+  return `rc:${contactId}:${period.start.replace(/-/g, "")}:${period.end.replace(/-/g, "")}:${letter}`;
+}
+
 export function parseCallback(data: string): Callback | null {
   const parts = data.split(":");
+  if (parts[0] === "rc" && parts.length === 5 && DOC_ID_RE.test(parts[1]) && parts[4] in PERIOD_KINDS) {
+    const toIso = (s: string) => (/^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : "");
+    const start = toIso(parts[2]);
+    const end = toIso(parts[3]);
+    if (ISO_RE.test(start) && ISO_RE.test(end) && start <= end) {
+      return { kind: "receipts", contactId: parts[1], period: { start, end, kind: PERIOD_KINDS[parts[4] as PeriodLetter] } };
+    }
+    return null;
+  }
   if (parts[0] === "d" && parts.length >= 3 && parts[1]) {
     return { kind: "draft", draftId: parts[1], op: parts[2], arg: parts.slice(3).join(":") };
   }

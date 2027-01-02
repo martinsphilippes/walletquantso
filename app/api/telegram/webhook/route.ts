@@ -14,6 +14,8 @@
 //   /centro <nome>   — detalha um centro de custo por categoria (ex.: /centro Ituiutaba).
 //   /pagar <data>    — contas a pagar que vencem no dia/intervalo (ex.: /pagar 25/09).
 //   /receber <data>  — contas a receber que vencem no dia/intervalo (ex.: /receber sexta).
+//   /recebimentos <cliente> <período> — o que o cliente pagou (ex.: /recebimentos Fulano dezembro);
+//                      sem cliente, o ranking de quem mais pagou no período.
 //   /gasto <texto>   — lança uma despesa (ex.: /gasto 35,90 almoço).
 //   /receita <texto> — lança uma receita (ex.: /receita 1200 cliente João).
 //   /ajuda           — lista de comandos e exemplos.
@@ -37,6 +39,7 @@ import {
   saveSettings,
   sendCostCenterDetail,
   sendDayBills,
+  sendReceipts,
   sendMessage,
   sendReports,
   type TelegramSettings,
@@ -209,6 +212,12 @@ export async function POST(req: Request) {
     if (dayKind) {
       if (!s) await notLinked();
       else await sendDayBills(s.ownerId, dayKind, arg);
+      return NextResponse.json({ ok: true });
+    }
+
+    if (is("recebimentos")) {
+      if (!s) await notLinked();
+      else await sendReceipts(s.ownerId, arg);
       return NextResponse.json({ ok: true });
     }
 
