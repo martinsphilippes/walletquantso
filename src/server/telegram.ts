@@ -13,10 +13,15 @@ import { buildCostCenterDetailMessages, buildCostCentersMessages } from "@/lib/r
 import { buildDayBillsMessages, buildWorkedDayMessages, HELP_DATES, parseDateArg, type DateRange } from "@/lib/reports/day-telegram";
 import { esc, receiptsCallback, type Button } from "@/lib/telegram/cards";
 import {
+  anyReceipt,
   buildClientReceiptsMessages,
   buildReceiptsRankingMessages,
+  clientById,
+  clientReceipts,
+  defaultPeriod,
   findClients,
   splitQuery,
+  unknownClientMessage,
   type ClientOption,
   type Period,
   type ReceiptsData,
@@ -458,30 +463,36 @@ async function receiptsData(ownerId: string): Promise<ReceiptsData> {
 export async function sendReceipts(
   ownerId: string,
   arg: string,
-  picked?: { contactId: string; period: Period },
+  picked?: { clientId: string; period: Period },
 ): Promise<number> {
   const s = await getSettings(ownerId);
   if (!s?.chatId) throw new Error("Telegram ainda não vinculado.");
   const today = todayBr();
   const data = await receiptsData(ownerId);
+  const report = (option: ClientOption | null, name: string, period: Period) =>
+    buildClientReceiptsMessages(data, option, name, period, today);
   let messages: string[];
   if (picked) {
-    const contact = data.contacts.find((c) => c.id === picked.contactId);
-    if (!contact) {
+    const option = clientById(picked.clientId, data);
+    if (!option) {
       await sendMessage(s.chatId, "Esse cliente não existe mais. Mande o /recebimentos de novo.");
       return 1;
     }
-    // Cadastro repetido com o mesmo nome conta como o mesmo cliente.
-    const option: ClientOption = findClients(contact.name, data.contacts, data.clients).find((o) =>
-      o.contactIds.includes(contact.id!),
-    ) ?? { name: contact.name, contactIds: [contact.id!] };
-    messages = buildClientReceiptsMessages(data, option, contact.name, picked.period, today);
+    messages = report(option, option.name, picked.period);
   } else {
-    const { name, period } = splitQuery(arg, today);
+    const { name, period: asked, explicit } = splitQuery(arg, today);
+    // Período não pedido: o mês atual ou, se ele ainda está vazio, o passado.
+    const choose = (has: (p: Period) => boolean) =>
+      explicit ? { period: asked, note: null } : defaultPeriod(today, has);
+    let note: string | null;
     if (!name) {
-      messages = buildReceiptsRankingMessages(data, period, today);
+      const c = choose((p) => anyReceipt(data, p));
+      note = c.note;
+      messages = buildReceiptsRankingMessages(data, c.period, today);
     } else {
-      const options = findClients(name, data.contacts, data.clients);
+      const options = findClients(name, data);
+      const has = (option: ClientOption | null) => (p: Period) =>
+        clientReceipts(data, option, name, p, today).receipts.length > 0;
       if (options.length > 1) {
         const shown = options.slice(0, 8);
         const text =
@@ -491,15 +502,22 @@ export async function sendReceipts(
             ? "\n\nToque no cliente:"
             : `\n\nEscreva o nome completo, ex.: <code>/recebimentos ${esc(shown[0].name)} dezembro</code>`);
         const buttons: Button[][] = isPrivateChat(s.chatId)
-          ? shown
-              .filter((o) => o.contactIds.length > 0)
-              .map((o) => [{ text: o.name, data: receiptsCallback(o.contactIds[0], period) }])
+          ? shown.map((o) => [{ text: o.name, data: receiptsCallback(o.id, choose(has(o)).period) }])
           : [];
         await sendMessage(s.chatId, text, buttons);
         return 1;
       }
-      messages = buildClientReceiptsMessages(data, options[0] ?? null, name, period, today);
+      const option = options[0] ?? null;
+      const c = choose(has(option));
+      const found = clientReceipts(data, option, name, c.period, today);
+      if (!option && found.receipts.length === 0 && found.open.length === 0) {
+        await sendMessage(s.chatId, unknownClientMessage(name, data));
+        return 1;
+      }
+      note = c.note;
+      messages = report(option, name, c.period);
     }
+    if (note) messages[0] = `${note}\n${messages[0]}`;
   }
   for (const m of messages) await sendMessage(s.chatId, m);
   return messages.length;

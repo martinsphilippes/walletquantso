@@ -1472,6 +1472,58 @@ describe("/recebimentos", () => {
     expect(t).toContain("2. Marta Lima — R$ 300,00 (1)");
   });
 
+  it("cliente da tela Clientes, pedido pela categoria dele", async () => {
+    seed("clients", [{ id: "cl1", ownerId: OWNER, name: "Padaria Sol", contactId: "ct3", categoryId: "catLia", createdAt: 0 }]);
+    seed("categories", [{ id: "catLia", ownerId: OWNER, name: "Dona Lia", kind: "income", parentId: null, createdAt: 0 }]);
+    seed("transactions", [income("c1", "2025-03-20", 90, { categoryId: "catLia", description: "12% do faturamento" })]);
+    await say("/recebimentos Dona Lia março 2025");
+    const t = lastMessage().text;
+    expect(t).toContain("💰 <b>Padaria Sol</b> — março/2025");
+    expect(t).toContain("Total recebido: <b>R$ 7.000,00</b> · 4 recebimento(s)");
+  });
+
+  it("dois clientes sem contato: o botão leva o cliente", async () => {
+    seed("clients", [
+      { id: "cl1", ownerId: OWNER, name: "Orla Tintas", categoryId: null, createdAt: 0 },
+      { id: "cl2", ownerId: OWNER, name: "Orla Lanches", categoryId: null, createdAt: 0 },
+    ]);
+    seed("transactions", [income("c1", "2025-03-20", 90, { description: "Pix Orla Tintas" })]);
+    await say("/recebimentos Orla mar/2025");
+    await tap("Orla Tintas");
+    expect(lastMessage().text).toContain("Total recebido: <b>R$ 90,00</b> · 1 recebimento(s)");
+  });
+
+  it("sem período e com o mês atual vazio: o mês passado, também pelos botões", async () => {
+    const now = todayBr();
+    const [y, m] = now.split("-").map(Number);
+    const last = m === 1 ? `${y - 1}-12-10` : `${y}-${String(m - 1).padStart(2, "0")}-10`;
+    seed("transactions", [
+      income("p1", last, 90, { contactId: "ct3" }),
+      income("p2", last, 70, { contactId: "ct2" }),
+      income("p3", now, 5, { contactId: "ct1" }),
+    ]);
+    await say("/recebimentos Padaria Sol");
+    expect(lastMessage().text).toContain("ainda sem recebimentos: mostrando o mês passado");
+    expect(lastMessage().text).toContain("Total recebido: <b>R$ 90,00</b>");
+    await say("/recebimentos Marta");
+    await tap("Marta Lopes");
+    expect(lastMessage().text).toContain("Total recebido: <b>R$ 70,00</b>");
+    await say("/recebimentos Marta");
+    await tap("Marta Lima");
+    expect(lastMessage().text).toContain("Total recebido: <b>R$ 5,00</b>");
+  });
+
+  it("nome só com título em aberto: mostra o que está em aberto", async () => {
+    seed("bills", [bill("zz", { kind: "receivable", contactId: null, description: "Zebedeu frete", amount: 40, dueDate: "2025-03-09" })]);
+    await say("/recebimentos Zebedeu março 2025");
+    expect(lastMessage().text).toContain("Ainda em aberto no período: 1 título(s)");
+  });
+
+  it("nome desconhecido: avisa em vez de dizer que nada foi recebido", async () => {
+    await say("/recebimentos Zebedeu março 2025");
+    expect(lastMessage().text).toContain("Não achei nenhum cliente, contato ou categoria");
+  });
+
   it("em grupo: sem botões, pede o nome completo", async () => {
     db.seed("telegramSettings", OWNER, { ownerId: OWNER, chatId: "-500", enabled: true, updatedAt: 0 });
     await say("/recebimentos Marta mar/2025", { id: -500, type: "group", title: "Sócios" });

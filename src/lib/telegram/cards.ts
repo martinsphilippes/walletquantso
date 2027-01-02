@@ -81,7 +81,8 @@ export type Callback =
   /** "/recebimentos" com mais de um cliente com aquele nome: o escolhido e o período. */
   | {
       kind: "receipts";
-      contactId: string;
+      /** Cliente da tela Clientes, contato ou categoria. */
+      clientId: string;
       period: { start: string; end: string; kind: "day" | "week" | "month" | "year" | "range" };
     }
   /**
@@ -108,13 +109,13 @@ export function reportCallback(reportId: string, index: number): string {
 const PERIOD_KINDS = { d: "day", w: "week", m: "month", y: "year", r: "range" } as const;
 type PeriodLetter = keyof typeof PERIOD_KINDS;
 
-/** Cliente escolhido no "/recebimentos": "rc:<contato>:<aaaammdd>:<aaaammdd>:<tipo>" (até 62 bytes). */
+/** Cliente escolhido no "/recebimentos": "rc:<cliente>:<aaaammdd>:<aaaammdd>:<tipo>" (até 62 bytes). */
 export function receiptsCallback(
-  contactId: string,
+  clientId: string,
   period: { start: string; end: string; kind: (typeof PERIOD_KINDS)[PeriodLetter] },
 ): string {
   const letter = (Object.keys(PERIOD_KINDS) as PeriodLetter[]).find((k) => PERIOD_KINDS[k] === period.kind)!;
-  return `rc:${contactId}:${period.start.replace(/-/g, "")}:${period.end.replace(/-/g, "")}:${letter}`;
+  return `rc:${clientId}:${period.start.replace(/-/g, "")}:${period.end.replace(/-/g, "")}:${letter}`;
 }
 
 export function parseCallback(data: string): Callback | null {
@@ -124,7 +125,7 @@ export function parseCallback(data: string): Callback | null {
     const start = toIso(parts[2]);
     const end = toIso(parts[3]);
     if (ISO_RE.test(start) && ISO_RE.test(end) && start <= end) {
-      return { kind: "receipts", contactId: parts[1], period: { start, end, kind: PERIOD_KINDS[parts[4] as PeriodLetter] } };
+      return { kind: "receipts", clientId: parts[1], period: { start, end, kind: PERIOD_KINDS[parts[4] as PeriodLetter] } };
     }
     return null;
   }

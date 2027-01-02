@@ -5,10 +5,12 @@
 // ainda está em aberto desse cliente no período. Sem cliente, o ranking de
 // quem mais pagou.
 //
-// Quem é o cliente (regra "C"): primeiro o contato ligado ao lançamento (ou
-// ao título do qual ele é baixa); depois o nome na descrição, para pegar o que
-// foi lançado à mão ou veio do extrato do banco sem contato. Cada recebimento
-// conta uma vez só. Lançamento ligado a OUTRO contato nunca entra pelo nome.
+// Quem é o cliente: a lista oficial é a da tela Clientes. Cada um é achado,
+// nesta ordem, pelo contato ligado ao lançamento (ou ao título do qual ele é
+// baixa); pela categoria do cliente, quando ela é só dele; e pelo nome na
+// descrição, para pegar o que veio do extrato do banco sem contato. Contato e
+// categoria fora da tela Clientes também podem ser pedidos pelo nome. Cada
+// recebimento conta uma vez só.
 //
 // Conta a data em que o dinheiro entrou: os lançamentos de receita (o caixa),
 // não os títulos. Um recebimento abatido em dois títulos (semanal dentro do
@@ -24,6 +26,7 @@ const MAX_MESSAGE = 3800;
 const MAX_DAYS_DETAILED = 62;
 const MAX_OPEN_LINES = 8;
 const MAX_RANKING = 15;
+const MAX_CLIENT_NAMES = 30;
 
 const brl = (n: number) => n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -145,13 +148,13 @@ export function periodLabel(p: Period): string {
  * Separa "Rita Chaves dezembro" em cliente e período: o maior final de texto
  * que é um período; o resto é o nome. Sem período, vale o mês atual.
  */
-export function splitQuery(text: string, today: string): { name: string; period: Period } {
+export function splitQuery(text: string, today: string): { name: string; period: Period; explicit: boolean } {
   const words = text.trim().split(/\s+/).filter(Boolean);
   for (let i = 0; i < words.length; i++) {
     const period = parsePeriod(words.slice(i).join(" "), today);
-    if (period) return { name: words.slice(0, i).join(" "), period };
+    if (period) return { name: words.slice(0, i).join(" "), period, explicit: true };
   }
-  return { name: words.join(" "), period: parsePeriod("", today)! };
+  return { name: words.join(" "), period: parsePeriod("", today)!, explicit: false };
 }
 
 // ── Quem é o cliente ───────────────────────────────────────────────────────
@@ -181,31 +184,135 @@ export function hasName(query: string[], text: string | null | undefined): boole
 }
 
 export interface ClientOption {
+  /** Documento que o botão de escolha leva (cliente, contato ou categoria). */
+  id: string;
   name: string;
-  /** Contatos com esse nome (cadastro repetido conta como um só cliente). */
+  /** Está na tela Clientes (a lista oficial). */
+  registered: boolean;
+  /** Contatos desse cliente (cadastro repetido conta como um só cliente). */
   contactIds: string[];
+  /** Categorias que são só dele; numa opção de categoria, ela e as de baixo. */
+  categoryIds: string[];
+  /** Nome da categoria, quando foi por ela que o pedido achou o cliente. */
+  viaCategory?: string;
+}
+
+const nameKey = (s: string) => nameWords(s).join(" ");
+
+/** Tudo o que identifica um cliente, montado uma vez por relatório. */
+interface Directory {
+  registered: ClientOption[];
+  /** Contatos que não são de nenhum cliente da tela Clientes. */
+  others: ClientOption[];
+  categories: Category[];
+  /** Cliente dono da categoria (ou da categoria mais próxima acima dela). */
+  ownerOf: (categoryId: string | null | undefined) => ClientOption | null;
+}
+
+function directory(data: ReceiptsData): Directory {
+  const cats = new Map(data.categories.filter((c) => c.id).map((c) => [c.id!, c]));
+  const registered = new Map<string, ClientOption>();
+  const owners = new Map<string, Set<ClientOption>>();
+  for (const c of data.clients ?? []) {
+    const key = nameKey(c.name) || c.name;
+    const opt = registered.get(key) ?? { id: c.id!, name: c.name, registered: true, contactIds: [], categoryIds: [] };
+    registered.set(key, opt);
+    if (c.contactId && !opt.contactIds.includes(c.contactId)) opt.contactIds.push(c.contactId);
+    if (c.categoryId) owners.set(c.categoryId, (owners.get(c.categoryId) ?? new Set()).add(opt));
+  }
+  // Categoria usada por dois clientes não diz de quem é o dinheiro.
+  for (const [id, set] of owners) if (set.size === 1) [...set][0].categoryIds.push(id);
+
+  const taken = new Set([...registered.values()].flatMap((o) => o.contactIds));
+  const others = new Map<string, ClientOption>();
+  for (const c of data.contacts) {
+    if (!c.id || taken.has(c.id)) continue;
+    const key = nameKey(c.name) || c.name;
+    const client = registered.get(key);
+    if (client) {
+      client.contactIds.push(c.id);
+      continue;
+    }
+    const opt = others.get(key) ?? { id: c.id, name: c.name, registered: false, contactIds: [], categoryIds: [] };
+    opt.contactIds.push(c.id);
+    others.set(key, opt);
+  }
+
+  const ownerOf = (categoryId: string | null | undefined): ClientOption | null => {
+    const seen = new Set<string>();
+    for (let id = categoryId; id && !seen.has(id); id = cats.get(id)?.parentId) {
+      seen.add(id);
+      const set = owners.get(id);
+      if (set) return set.size === 1 ? [...set][0] : null;
+    }
+    return null;
+  };
+  return {
+    registered: [...registered.values()],
+    others: [...others.values()],
+    categories: [...cats.values()],
+    ownerOf,
+  };
+}
+
+/** A categoria e todas as que ficam debaixo dela. */
+function withChildren(ids: string[], categories: Category[]): string[] {
+  const out = new Set(ids);
+  for (let size = -1; size !== out.size; ) {
+    size = out.size;
+    for (const c of categories) if (c.parentId && out.has(c.parentId)) out.add(c.id!);
+  }
+  return [...out];
 }
 
 /**
- * Clientes (contatos e clientes de entrega) cujo nome tem o que foi pedido.
- * Nome igual ao pedido, sem diferença de acento, resolve sozinho.
+ * Quem foi pedido. Nome igual vence nome parcial e, em cada um, a tela
+ * Clientes (pelo nome ou pela categoria que é só do cliente) vence os outros
+ * contatos, que vencem as categorias de receita.
  */
-export function findClients(query: string, contacts: Contact[], clients: Client[] = []): ClientOption[] {
+export function findClients(query: string, data: ReceiptsData): ClientOption[] {
   const q = nameWords(query);
   if (q.length === 0) return [];
-  const byName = new Map<string, ClientOption>();
-  const add = (name: string, contactId: string | null | undefined) => {
-    if (!hasName(q, name)) return;
-    const key = nameWords(name).join(" ");
-    const opt = byName.get(key) ?? { name, contactIds: [] };
-    if (contactId && !opt.contactIds.includes(contactId)) opt.contactIds.push(contactId);
-    byName.set(key, opt);
+  const dir = directory(data);
+  const catName = new Map(dir.categories.map((c) => [c.id!, c.name]));
+
+  const byCategory = new Map<string, ClientOption>();
+  for (const c of dir.categories) {
+    if (c.kind !== "income") continue;
+    const key = nameKey(c.name) || c.name;
+    const opt = byCategory.get(key) ?? { id: c.id!, name: c.name, registered: false, contactIds: [], categoryIds: [] };
+    opt.categoryIds.push(c.id!);
+    byCategory.set(key, opt);
+  }
+
+  const search = (test: (name: string) => boolean): ClientOption[] => {
+    const clients = dir.registered.flatMap((o) => {
+      if (test(o.name)) return [o];
+      const via = o.categoryIds.map((id) => catName.get(id)).find((n) => n && test(n));
+      return via ? [{ ...o, viaCategory: via }] : [];
+    });
+    if (clients.length > 0) return clients;
+    const contacts = dir.others.filter((o) => test(o.name));
+    if (contacts.length > 0) return contacts;
+    return [...byCategory.values()]
+      .filter((o) => test(o.name))
+      .map((o) => ({ ...o, categoryIds: withChildren(o.categoryIds, dir.categories) }));
   };
-  for (const c of contacts) add(c.name, c.id);
-  for (const c of clients) add(c.name, c.contactId);
-  const all = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
-  const exact = all.filter((o) => nameWords(o.name).join(" ") === q.join(" "));
-  return exact.length === 1 ? exact : all;
+  const exact = search((name) => nameKey(name) === q.join(" "));
+  const found = exact.length > 0 ? exact : search((name) => hasName(q, name));
+  return found.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+}
+
+/** O cliente de um botão de escolha (também os botões antigos, que levam o contato). */
+export function clientById(id: string, data: ReceiptsData): ClientOption | null {
+  const dir = directory(data);
+  const sameName = data.clients?.find((c) => c.id === id)?.name;
+  const client = dir.registered.find((o) => o.id === id || o.contactIds.includes(id) || o.name === sameName);
+  if (client) return client;
+  const contact = dir.others.find((o) => o.contactIds.includes(id));
+  if (contact) return contact;
+  const cat = dir.categories.find((c) => c.id === id);
+  return cat ? (findClients(cat.name, data).find((o) => o.categoryIds.includes(id)) ?? null) : null;
 }
 
 // ── O relatório ────────────────────────────────────────────────────────────
@@ -215,8 +322,8 @@ export type ReceiptGroup = "Semanais" | "Mensais" | "Outros";
 export interface Receipt {
   tx: Transaction;
   group: ReceiptGroup;
-  /** Achado pelo nome na descrição (sem o contato ligado). */
-  byName: boolean;
+  /** Como se soube que é do cliente. */
+  how: "contact" | "category" | "name";
 }
 
 export interface ReceiptsData {
@@ -241,15 +348,49 @@ function incomesIn(txs: Transaction[], r: DateRange): Transaction[] {
   return txs.filter((t) => t.type === "income" && !t.feeOfId && t.date >= r.start && t.date <= r.end);
 }
 
+interface Entry {
+  contactId: string | null | undefined;
+  categoryId: string | null | undefined;
+  texts: Array<string | null | undefined>;
+}
+
+/** O contato e a categoria do lançamento; na falta deles, os do título. */
+const entryOf = (t: Transaction, bill: Bill | undefined): Entry => ({
+  contactId: t.contactId || bill?.contactId,
+  categoryId: t.categoryId || bill?.categoryId,
+  texts: [t.description, bill?.description],
+});
+
+/**
+ * Cliente da tela Clientes de um lançamento: o contato manda; sem contato de
+ * cliente, a categoria que é só dele. Contato de dois clientes: a categoria ou
+ * o nome na descrição desempata; sem desempate, é dos dois.
+ */
+function registeredOf(dir: Directory, e: Entry): { clients: ClientOption[]; how: "contact" | "category" } | null {
+  const owner = dir.ownerOf(e.categoryId);
+  const byContact = e.contactId ? dir.registered.filter((o) => o.contactIds.includes(e.contactId!)) : [];
+  if (byContact.length > 0) {
+    const named = byContact.filter((o) => e.texts.some((s) => hasName(nameWords(o.name), s)));
+    const clients =
+      byContact.length === 1 ? byContact : owner && byContact.includes(owner) ? [owner] : named.length === 1 ? named : byContact;
+    return { clients, how: "contact" };
+  }
+  return owner ? { clients: [owner], how: "category" } : null;
+}
+
 /** Como saber se um lançamento (ou título) é do cliente escolhido. */
-function matcher(option: ClientOption | null, query: string) {
+function matcher(dir: Directory, option: ClientOption | null, query: string) {
   const ids = new Set(option?.contactIds ?? []);
+  const catIds = new Set(option?.categoryIds ?? []);
   // Escolhido um cliente, o nome dele (completo) é o que se procura na descrição.
   const words = nameWords(option?.name ?? query);
-  return (contactId: string | null | undefined, ...texts: Array<string | null | undefined>): "contact" | "name" | null => {
-    if (contactId && ids.has(contactId)) return "contact";
-    if (contactId) return null; // ligado a OUTRO contato: nunca pelo nome
-    return texts.some((s) => hasName(words, s)) ? "name" : null;
+  return (e: Entry): Receipt["how"] | null => {
+    // Pedido de uma categoria: vale o que está classificado nela.
+    if (option && !option.registered && e.categoryId && catIds.has(e.categoryId)) return "category";
+    const reg = registeredOf(dir, e);
+    if (reg) return option?.registered && reg.clients.some((c) => c.id === option.id) ? reg.how : null;
+    if (e.contactId) return ids.has(e.contactId) ? "contact" : null; // de OUTRO contato: nunca pelo nome
+    return e.texts.some((s) => hasName(words, s)) ? "name" : null;
   };
 }
 
@@ -272,17 +413,17 @@ export function clientReceipts(
 ): ClientReceipts {
   const bills = new Map(data.bills.filter((b) => b.id).map((b) => [b.id!, b]));
   const cats = new Map(data.categories.filter((c) => c.id).map((c) => [c.id!, c]));
-  const match = matcher(option, query);
+  const match = matcher(directory(data), option, query);
   const of = (t: Transaction) => {
     const bill = t.billId ? bills.get(t.billId) : undefined;
-    return { bill, how: match(t.contactId || bill?.contactId, t.description, bill?.description) };
+    return { bill, how: match(entryOf(t, bill)) };
   };
 
   const receipts: Receipt[] = [];
   for (const t of incomesIn(data.transactions, period)) {
     const { bill, how } = of(t);
     if (!how) continue;
-    receipts.push({ tx: t, group: groupOf(t, bill, t.categoryId ? cats.get(t.categoryId) : undefined), byName: how === "name" });
+    receipts.push({ tx: t, group: groupOf(t, bill, t.categoryId ? cats.get(t.categoryId) : undefined), how });
   }
   receipts.sort((a, b) => (a.tx.date < b.tx.date ? -1 : a.tx.date > b.tx.date ? 1 : 0));
 
@@ -307,7 +448,7 @@ export function clientReceipts(
         b.dueDate >= period.start &&
         b.dueDate <= period.end &&
         remaining(b) > 0.005 &&
-        !!match(b.contactId, b.description),
+        !!match({ contactId: b.contactId, categoryId: b.categoryId, texts: [b.description] }),
     )
     .sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1));
 
@@ -347,6 +488,38 @@ function comparison(total: number, previousTotal: number, previous: Period, full
   return `📊 ${label}: ${brl(previousTotal)} (${sign}${pct.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%)`;
 }
 
+const MARK: Record<Receipt["how"], string> = { contact: "", category: "  ≡", name: "  ≈" };
+const NOTE = {
+  category: "≡ achado pela categoria (sem o contato do cliente ligado).",
+  name: "≈ achado pelo nome na descrição (sem o contato ligado).",
+};
+
+/**
+ * Sem período no pedido, vale o mês atual; se nada entrou nele ainda (começo
+ * do mês), o mês passado, com o aviso. `hasReceipts`: se o período tem algum.
+ */
+export function defaultPeriod(today: string, hasReceipts: (p: Period) => boolean): { period: Period; note: string | null } {
+  const current = parsePeriod("", today)!;
+  const last = previousPeriod(current);
+  if (hasReceipts(current) || !hasReceipts(last)) return { period: current, note: null };
+  const label = periodLabel(current).replace(/^./, (c) => c.toUpperCase());
+  return { period: last, note: `<i>${label} ainda sem recebimentos: mostrando o mês passado.</i>` };
+}
+
+/** Alguma receita entrou no período (de qualquer cliente)? */
+export const anyReceipt = (data: ReceiptsData, p: Period): boolean => incomesIn(data.transactions, p).length > 0;
+
+/** Nome que não é de ninguém: avisa, em vez de dizer que nada foi recebido. */
+export function unknownClientMessage(query: string, data: ReceiptsData): string {
+  const names = directory(data).registered.map((o) => o.name).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const shown = names.slice(0, MAX_CLIENT_NAMES).map((n) => `• ${escapeHtml(n)}`);
+  if (names.length > MAX_CLIENT_NAMES) shown.push(`… e mais ${names.length - MAX_CLIENT_NAMES}.`);
+  return [
+    `Não achei nenhum cliente, contato ou categoria com "<b>${escapeHtml(query)}</b>".`,
+    ...(shown.length > 0 ? ["", "Seus clientes:", ...shown] : []),
+  ].join("\n");
+}
+
 /** Mensagens do relatório de um cliente (HTML). */
 export function buildClientReceiptsMessages(
   data: ReceiptsData,
@@ -360,6 +533,7 @@ export function buildClientReceiptsMessages(
   const who = escapeHtml(option?.name ?? query);
   const running = period.start <= today && today < period.end ? ` (até ${shortDate(today)})` : "";
   const lines: string[] = [`💰 <b>${who}</b> — ${periodLabel(period)}${running}`];
+  if (option?.viaCategory) lines.push(`<i>${escapeHtml(option.viaCategory)} é a categoria deste cliente.</i>`);
 
   if (r.receipts.length === 0) {
     lines.push("Nenhum recebimento no período.");
@@ -374,7 +548,7 @@ export function buildClientReceiptsMessages(
       if (detailed) {
         for (const x of items) {
           const acc = accounts.get(x.tx.accountId);
-          lines.push(`  ${shortDate(x.tx.date)}  ${brl(x.tx.amount)}${acc ? `  ${escapeHtml(acc)}` : ""}${x.byName ? "  ≈" : ""}`);
+          lines.push(`  ${shortDate(x.tx.date)}  ${brl(x.tx.amount)}${acc ? `  ${escapeHtml(acc)}` : ""}${MARK[x.how]}`);
         }
       } else {
         // Período longo: um total por mês, para caber e dar para comparar.
@@ -392,9 +566,8 @@ export function buildClientReceiptsMessages(
         }
       }
     }
-    if (detailed && r.receipts.some((x) => x.byName)) {
-      lines.push("", "<i>≈ achado pelo nome na descrição (sem o contato ligado).</i>");
-    }
+    const notes = detailed ? (["category", "name"] as const).filter((h) => r.receipts.some((x) => x.how === h)) : [];
+    if (notes.length > 0) lines.push("", ...notes.map((h) => `<i>${NOTE[h]}</i>`));
   }
 
   lines.push("", comparison(r.total, r.previousTotal, r.previous, previousPeriod(period)));
@@ -415,21 +588,19 @@ export function buildClientReceiptsMessages(
 /** Sem cliente: quem mais pagou no período (com o total e a comparação). */
 export function buildReceiptsRankingMessages(data: ReceiptsData, period: Period, today: string): string[] {
   const bills = new Map(data.bills.filter((b) => b.id).map((b) => [b.id!, b]));
-  const contactName = new Map(data.contacts.filter((c) => c.id).map((c) => [c.id!, c.name]));
-  // Para o que não tem contato: o contato cujo nome inteiro está na descrição
-  // (nome de uma palavra só precisa ter 5 letras ou mais, para não confundir).
-  const named = data.contacts
-    .filter((c) => c.id)
-    .map((c) => ({ id: c.id!, words: nameWords(c.name) }))
+  const dir = directory(data);
+  // Para o que não tem contato: o nome inteiro na descrição (nome de uma
+  // palavra só precisa ter 5 letras ou mais, para não confundir).
+  const named = [...dir.registered, ...dir.others]
+    .map((o) => ({ name: o.name, words: nameWords(o.name) }))
     .filter((c) => c.words.length >= 2 || (c.words.length === 1 && c.words[0].length >= 5))
     .sort((a, b) => b.words.length - a.words.length);
   const who = (t: Transaction): string | null => {
-    const bill = t.billId ? bills.get(t.billId) : undefined;
-    const direct = t.contactId || bill?.contactId;
-    if (direct) return contactName.get(direct) ?? null;
-    const text = `${t.description} ${bill?.description ?? ""}`;
-    const hit = named.find((c) => hasName(c.words, text));
-    return hit ? (contactName.get(hit.id) ?? null) : null;
+    const e = entryOf(t, t.billId ? bills.get(t.billId) : undefined);
+    const reg = registeredOf(dir, e);
+    if (reg) return reg.clients.map((c) => c.name).join(" / ");
+    if (e.contactId) return dir.others.find((o) => o.contactIds.includes(e.contactId!))?.name ?? null;
+    return named.find((c) => e.texts.some((s) => hasName(c.words, s)))?.name ?? null;
   };
 
   const incomes = incomesIn(data.transactions, period);
@@ -476,4 +647,4 @@ export function buildReceiptsRankingMessages(data: ReceiptsData, period: Period,
 export const HELP_RECEIPTS =
   "Use: <code>/recebimentos Nome do cliente período</code>. Períodos: <code>dezembro</code>, " +
   "<code>dez/2026</code>, <code>mês passado</code>, <code>semana</code>, <code>semana passada</code>, " +
-  "<code>2026</code>, <code>01/12 a 15/12</code>. Sem período, vale o mês atual; sem cliente, vem o ranking.";
+  "<code>2026</code>, <code>01/12 a 15/12</code>. Sem período, vale o mês atual (ou o passado, se nada entrou ainda); sem cliente, vem o ranking.";
