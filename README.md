@@ -234,14 +234,19 @@ lançamentos de receita, não os vencimentos): total, quantidade, separado em
 ou pela categoria), a comparação com o período anterior e o que **ainda está em
 aberto** desse cliente no período. Períodos: `dezembro`, `dez/2026`,
 `mês passado`, `semana`, `semana passada`, `2026`, `ano passado`, `ontem`,
-`01/12 a 15/12`; sem período, o mês atual. Período que ainda corre (o mês de
-hoje) é comparado com o mesmo trecho do anterior. O cliente é achado primeiro
-pelo **contato** ligado ao lançamento (ou ao título de que ele é baixa) e
-depois pelo **nome na descrição**, para pegar o Pix do extrato sem contato —
-marcado com ≈; cada recebimento conta uma vez, e lançamento ligado a outro
-contato nunca entra pelo nome. Nome parcial que casa com mais de um cliente
+`01/12 a 15/12`; sem período, o mês atual ou, se nada entrou nele ainda, o
+passado, com aviso. Período que ainda corre (o mês de
+hoje) é comparado com o mesmo trecho do anterior. A lista oficial é a da tela
+**Clientes**. Cada cliente é achado, nesta ordem, pelo **contato** ligado ao
+lançamento (ou ao título de que ele é baixa); pela **categoria** do cliente,
+quando é só dele (marcado com ≡); e pelo **nome na descrição**, para pegar o
+Pix do extrato sem contato (marcado com ≈). Cada recebimento conta uma vez, e
+o que tem o contato de outro cliente nunca entra. Dá para pedir pelo nome do
+cliente ou pelo da categoria dele, e também por um contato ou uma categoria de
+receita que não esteja na tela. Nome parcial que casa com mais de um cliente
 (`/recebimentos Marta`) mostra botões para escolher (em grupo, pede o nome
-completo). Sem cliente (`/recebimentos dezembro`), vem o ranking de quem mais
+completo); nome que não é de ninguém recebe a lista dos clientes. Sem cliente
+(`/recebimentos dezembro`), vem o ranking de quem mais
 pagou. Ano inteiro mostra um total por mês em cada grupo. Só leitura.
 
 Como funciona, e por quê:

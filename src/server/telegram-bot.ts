@@ -712,7 +712,7 @@ export async function handleCallback(
   }
   if (parsed.kind === "receipts") {
     await answerCallback(cq.id);
-    await sendReceipts(s.ownerId, "", { contactId: parsed.contactId, period: parsed.period });
+    await sendReceipts(s.ownerId, "", { clientId: parsed.clientId, period: parsed.period });
     return;
   }
 

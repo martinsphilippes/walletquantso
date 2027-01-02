@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
+  anyReceipt,
   buildClientReceiptsMessages,
   buildReceiptsRankingMessages,
+  clientById,
   clientReceipts,
+  defaultPeriod,
   findClients,
   hasName,
   nameWords,
@@ -10,9 +13,11 @@ import {
   periodLabel,
   previousPeriod,
   splitQuery,
+  unknownClientMessage,
+  type ClientOption,
   type ReceiptsData,
 } from "./receipts-telegram";
-import type { Bill, Contact, Transaction } from "@/types";
+import type { Bill, Category, Client, Contact, Transaction } from "@/types";
 
 const TODAY = "2027-01-02"; // sábado
 
@@ -45,6 +50,39 @@ function data(transactions: Transaction[], bills: Bill[] = []): ReceiptsData {
     categories: [],
   };
 }
+
+const other = (id: string, name: string, contactIds = [id]): ClientOption => ({
+  id, name, registered: false, contactIds, categoryIds: [],
+});
+
+// Tela Clientes: a Padaria Sol cobra na categoria "Dona Lia", que é só dela.
+const category = (id: string, name: string, extra: Partial<Category> = {}): Category =>
+  ({ id, ownerId: "u", name, kind: "income", parentId: null, createdAt: 0, ...extra });
+const client = (id: string, name: string, extra: Partial<Client> = {}): Client => ({ id, ownerId: "u", name, createdAt: 0, ...extra });
+const withClients = (transactions: Transaction[], bills: Bill[] = [], extra: Partial<ReceiptsData> = {}): ReceiptsData => ({
+  ...data(transactions, bills),
+  contacts: [...CONTACTS, contact("ps", "Padaria Sol"), contact("gi", "Giro Pizza"), contact("fu", "Fulano Pagador")],
+  clients: [
+    client("c1", "Padaria Sol", { contactId: "ps", categoryId: "lia" }),
+    client("c2", "Giro Pizza", { contactId: "gi", categoryId: "ent" }),
+    client("c3", "Massa Nobre", { categoryId: "ent" }),
+  ],
+  categories: [
+    category("lia", "Dona Lia"),
+    category("lia2", "Extras", { parentId: "lia" }),
+    category("ent", "Entregas"),
+    category("alu", "Aluguel"),
+    category("alu2", "Garagem", { parentId: "alu" }),
+    category("luz", "Luz", { kind: "expense" }),
+  ],
+  ...extra,
+});
+const DEZ = parsePeriod("dezembro", TODAY)!;
+const ids = (d: ReceiptsData, q: string) => {
+  const found = findClients(q, d);
+  expect(found.length).toBeLessThanOrEqual(1);
+  return clientReceipts(d, found[0] ?? null, q, DEZ, TODAY).receipts.map((x) => [x.tx.id, x.how]);
+};
 
 describe("parsePeriod", () => {
   it("mês pelo nome: sem ano, o último que já começou", () => {
@@ -84,7 +122,8 @@ describe("splitQuery", () => {
     expect(splitQuery("Orla Tintas 01/12 a 15/12", TODAY)).toMatchObject({ name: "Orla Tintas", period: { kind: "range" } });
     expect(splitQuery("dezembro", TODAY)).toMatchObject({ name: "", period: { kind: "month" } });
     // Sem período: o mês atual.
-    expect(splitQuery("Lumen Cafés", TODAY)).toMatchObject({ name: "Lumen Cafés", period: { start: "2027-01-01" } });
+    expect(splitQuery("Lumen Cafés", TODAY)).toMatchObject({ name: "Lumen Cafés", period: { start: "2027-01-01" }, explicit: false });
+    expect(splitQuery("Lumen janeiro", TODAY)).toMatchObject({ explicit: true });
   });
 });
 
@@ -96,14 +135,14 @@ describe("nomes", () => {
   });
 
   it("findClients: nome igual resolve; parcial com vários pede escolha; repetido é um só", () => {
-    expect(findClients("lumen cafes", CONTACTS)).toEqual([{ name: "Lumen Cafés", contactIds: ["lu", "lu2"] }]);
-    expect(findClients("Orla", CONTACTS).map((o) => o.name)).toEqual(["Orla Lanches", "Orla Tintas"]);
-    expect(findClients("Ninguém", CONTACTS)).toEqual([]);
+    expect(findClients("lumen cafes", data([]))).toEqual([other("lu", "Lumen Cafés", ["lu", "lu2"])]);
+    expect(findClients("Orla", data([])).map((o) => o.name)).toEqual(["Orla Lanches", "Orla Tintas"]);
+    expect(findClients("Ninguém", data([]))).toEqual([]);
   });
 });
 
 describe("clientReceipts", () => {
-  const lumen = { name: "Lumen Cafés", contactIds: ["lu", "lu2"] };
+  const lumen = other("lu", "Lumen Cafés", ["lu", "lu2"]);
 
   it("pelo contato, pelo título e pelo nome; nunca o de outro contato; uma vez cada", () => {
     const d = data(
@@ -119,10 +158,10 @@ describe("clientReceipts", () => {
       [bill("bm", { contactId: "lu2", description: "Lumen Cafés — Mensal — dezembro" })],
     );
     const r = clientReceipts(d, lumen, "Lumen", parsePeriod("dezembro", TODAY)!, TODAY);
-    expect(r.receipts.map((x) => [x.tx.id, x.group, x.byName])).toEqual([
-      ["t1", "Semanais", false],
-      ["t2", "Mensais", false],
-      ["t3", "Outros", true],
+    expect(r.receipts.map((x) => [x.tx.id, x.group, x.how])).toEqual([
+      ["t1", "Semanais", "contact"],
+      ["t2", "Mensais", "contact"],
+      ["t3", "Outros", "name"],
     ]);
     expect(r.total).toBe(6910);
     expect(r.previousTotal).toBe(999);
@@ -166,7 +205,7 @@ describe("mensagens", () => {
       ],
       [bill("x1", { contactId: "lu", dueDate: "2026-12-26", amount: 855, description: "Lumen Cafés — Semanal" })],
     );
-    const [raw] = buildClientReceiptsMessages(d, { name: "Lumen Cafés", contactIds: ["lu"] }, "Lumen", parsePeriod("dezembro", TODAY)!, TODAY);
+    const [raw] = buildClientReceiptsMessages(d, other("lu", "Lumen Cafés"), "Lumen", parsePeriod("dezembro", TODAY)!, TODAY);
     const msg = raw.replace(/\u00a0/g, " ");
     expect(msg).toContain("💰 <b>Lumen Cafés</b> — dezembro/2026");
     expect(msg).toContain("Total recebido: <b>R$ 955,00</b> · 2 recebimento(s)");
@@ -183,7 +222,7 @@ describe("mensagens", () => {
       income("b", "2026-03-12", 100, { contactId: "lu", description: "Semanal" }),
       income("c", "2026-04-02", 100, { contactId: "lu", description: "Semanal" }),
     ]);
-    const [raw] = buildClientReceiptsMessages(d, { name: "Lumen Cafés", contactIds: ["lu"] }, "Lumen", parsePeriod("2026", TODAY)!, TODAY);
+    const [raw] = buildClientReceiptsMessages(d, other("lu", "Lumen Cafés"), "Lumen", parsePeriod("2026", TODAY)!, TODAY);
     const msg = raw.replace(/\u00a0/g, " ");
     expect(msg).toContain("mar/2026  R$ 200,00 (2)");
     expect(msg).toContain("abr/2026  R$ 100,00 (1)");
@@ -215,5 +254,123 @@ describe("mensagens", () => {
     for (const line of order) expect(msg).toContain(line);
     expect(msg.indexOf(order[0])).toBeLessThan(msg.indexOf(order[2]));
     expect(msg).toContain("Sem cliente identificado — R$ 50,00 (1)");
+  });
+});
+
+describe("lista da tela Clientes", () => {
+  const TXS = [
+    income("contato", "2026-12-01", 10, { contactId: "ps" }),
+    income("categoria", "2026-12-02", 20, { categoryId: "lia", description: "Semanal 12%" }),
+    income("sub", "2026-12-03", 30, { categoryId: "lia2" }),
+    income("outro-pagador", "2026-12-04", 40, { categoryId: "lia", contactId: "fu" }),
+    income("de-outro-cliente", "2026-12-05", 50, { categoryId: "lia", contactId: "gi", description: "Padaria Sol" }),
+    income("nome", "2026-12-06", 60, { description: "Pix PADARIA SOL" }),
+    income("titulo", "2026-12-07", 70, { billId: "b" }),
+    income("dividida", "2026-12-08", 80, { categoryId: "ent" }),
+    income("tudo", "2026-12-09", 90, { contactId: "ps", categoryId: "lia", description: "Padaria Sol" }),
+  ];
+  const d = withClients(TXS, [bill("b", { categoryId: "lia" })]);
+  const SOL = [
+    ["contato", "contact"], ["categoria", "category"], ["sub", "category"], ["outro-pagador", "category"],
+    ["nome", "name"], ["titulo", "category"], ["tudo", "contact"],
+  ];
+
+  it("pelo nome do cliente ou pela categoria que é só dele: os mesmos recebimentos, uma vez cada", () => {
+    expect(ids(d, "Padaria Sol")).toEqual(SOL);
+    expect(ids(d, "Dona Lia")).toEqual(SOL);
+    expect(findClients("Dona Lia", d)).toMatchObject([{ id: "c1", name: "Padaria Sol", registered: true, viaCategory: "Dona Lia" }]);
+  });
+
+  it("categoria de dois clientes não diz de quem é: fica com quem tem o contato", () => {
+    expect(ids(d, "Giro Pizza")).toEqual([["de-outro-cliente", "contact"]]);
+    expect(ids(d, "Massa Nobre")).toEqual([]);
+    // Pedida pelo nome, a categoria responde por ela mesma.
+    expect(ids(d, "Entregas")).toEqual([["dividida", "category"]]);
+  });
+
+  it("categoria de receita fora da tela Clientes, com as de baixo; de despesa não", () => {
+    const e = withClients([
+      income("a", "2026-12-01", 1, { categoryId: "alu", contactId: "fu" }),
+      income("b", "2026-12-02", 1, { categoryId: "alu2" }),
+    ]);
+    expect(ids(e, "Aluguel")).toEqual([["a", "category"], ["b", "category"]]);
+    expect(findClients("Luz", e)).toEqual([]);
+  });
+
+  it("contato ligado a dois clientes: categoria ou nome desempata; sem desempate, é dos dois", () => {
+    const e = withClients(
+      [
+        income("cat", "2026-12-01", 1, { contactId: "ps", categoryId: "lia" }),
+        income("nome", "2026-12-02", 1, { contactId: "ps", description: "Massa Nobre — Semanal" }),
+        income("nada", "2026-12-03", 1, { contactId: "ps" }),
+      ],
+      [],
+      { clients: [client("c1", "Padaria Sol", { contactId: "ps", categoryId: "lia" }), client("c3", "Massa Nobre", { contactId: "ps" })] },
+    );
+    expect(ids(e, "Padaria Sol").map(([id]) => id)).toEqual(["cat", "nada"]);
+    expect(ids(e, "Massa Nobre").map(([id]) => id)).toEqual(["nome", "nada"]);
+  });
+
+  it("nome igual vence parcial; em cada um, a tela Clientes vence o contato", () => {
+    const e = withClients([], [], { contacts: [contact("x", "Padaria Sol Nascente"), contact("y", "Sol")] });
+    expect(findClients("Padaria", e).map((o) => o.name)).toEqual(["Padaria Sol"]);
+    expect(findClients("Padaria Sol Nascente", e).map((o) => o.id)).toEqual(["x"]);
+    expect(findClients("Sol", e).map((o) => o.id)).toEqual(["y"]);
+  });
+
+  it("categoria que aponta para si mesma não trava", () => {
+    const e = withClients([income("a", "2026-12-01", 1, { categoryId: "r" })], [], { categories: [category("r", "Roda", { parentId: "r" })] });
+    expect(ids(e, "Roda")).toEqual([["a", "category"]]);
+    expect(ids(e, "Padaria Sol")).toEqual([]);
+  });
+
+  it("em aberto também pela categoria", () => {
+    const e = withClients([], [bill("x", { categoryId: "lia" }), bill("y", { categoryId: "lia", contactId: "gi" })]);
+    expect(clientReceipts(e, findClients("Dona Lia", e)[0], "", DEZ, TODAY).open.map((b) => b.id)).toEqual(["x"]);
+  });
+
+  it("botão: cliente, contato (também os antigos) ou categoria", () => {
+    expect(clientById("c1", d)?.name).toBe("Padaria Sol");
+    expect(clientById("ps", d)?.id).toBe("c1");
+    expect(clientById("lu2", d)).toMatchObject({ id: "lu", registered: false });
+    expect(clientById("alu", d)).toMatchObject({ name: "Aluguel", categoryIds: ["alu", "alu2"] });
+    expect(clientById("sumiu", d)).toBeNull();
+  });
+
+  it("mensagem: diz a categoria e marca o que veio por ela", () => {
+    const [raw] = buildClientReceiptsMessages(d, findClients("Dona Lia", d)[0], "Dona Lia", DEZ, TODAY);
+    const msg = raw.replace(/\u00a0/g, " ");
+    expect(msg).toContain("💰 <b>Padaria Sol</b> — dezembro/2026\n<i>Dona Lia é a categoria deste cliente.</i>");
+    expect(msg).toContain("02/12  R$ 20,00  Banco Azul  ≡");
+    expect(msg).toContain("≡ achado pela categoria");
+    expect(msg).toContain("≈ achado pelo nome");
+  });
+
+  it("ranking: o mesmo total do relatório de cada cliente", () => {
+    const [raw] = buildReceiptsRankingMessages(d, DEZ, TODAY);
+    const msg = raw.replace(/\u00a0/g, " ");
+    expect(msg).toContain("1. Padaria Sol — R$ 320,00 (7)");
+    expect(msg).toContain("2. Giro Pizza — R$ 50,00 (1)");
+    expect(msg).toContain("Sem cliente identificado — R$ 80,00 (1)");
+  });
+});
+
+describe("período não pedido e nome desconhecido", () => {
+  const has = (d: ReceiptsData) => defaultPeriod(TODAY, (p) => anyReceipt(d, p));
+
+  it("mês atual vazio: o passado, com aviso; senão, o atual", () => {
+    expect(has(data([income("a", "2026-12-20", 1)]))).toMatchObject({
+      period: { start: "2026-12-01", end: "2026-12-31" },
+      note: "<i>Janeiro/2027 ainda sem recebimentos: mostrando o mês passado.</i>",
+    });
+    expect(has(data([income("a", "2026-12-20", 1), income("b", "2027-01-01", 1)]))).toMatchObject({ period: { start: "2027-01-01" }, note: null });
+    expect(has(data([]))).toMatchObject({ period: { start: "2027-01-01" }, note: null });
+  });
+
+  it("nome que não é de ninguém: lista os clientes cadastrados", () => {
+    const msg = unknownClientMessage("Zé <b>", withClients([]));
+    expect(msg).toContain('com "<b>Zé &lt;b&gt;</b>"');
+    expect(msg).toContain("Seus clientes:\n• Giro Pizza\n• Massa Nobre\n• Padaria Sol");
+    expect(unknownClientMessage("Zé", data([]))).not.toContain("Seus clientes");
   });
 });
